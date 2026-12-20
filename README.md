@@ -22,7 +22,6 @@ To uninstall, delete `dinput8.dll` and `CheatMenu.ini` from the 30XX folder.
 - **Back up your save first.** Some cheats permanently change your save file.
 - **Saving a run:** not every change survives "Save and quit".
 - **Other tools:** the mod can't be combined with another tool that also needs its own `dinput8.dll` in the game folder.
-- **Linux / Steam Deck (untested):** try the launch option `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
 
 ## Building
 
