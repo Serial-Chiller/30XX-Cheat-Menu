@@ -60,6 +60,10 @@ static const uintptr_t kUseEnergy     = 0x140595DE0; // every use (and gain) of 
 static const uintptr_t kKeysToInput   = 0x1400F3100; // keyboard -> a player's input struct (player +0x1D10)
 static const uintptr_t kPadToInput    = 0x1400F36A0; // controller -> the same struct
 static const uintptr_t kSetMatrix     = 0x14025AD80; // RenderContext_DX9 vtable +0x68: a matrix of the shader, by name
+static const uintptr_t kDrawText      = 0x1402623B0; // draws one text, in the world or on the screen (font vtable +0x18)
+static const uintptr_t kDrawPrompt    = 0x1403ED130; // draws the panel with button pictures and text at machines and pickups
+static const uintptr_t kNewPrompt     = 0x1403ECF30; // constructor of that panel
+static const uintptr_t kPictureHeight = 0x140964B70; // uint32, in pixels
 static const uintptr_t kProjection    = 0x144B6A0C0; // the world camera's projection (float[16]), built each frame by 0x1400C8EA0
 static const uintptr_t kNewPickup     = 0x1403F20A0; // constructor of an item lying in the level
 static const uintptr_t kPushPointer   = 0x14000FE30; // std::vector<void *>: append when it is full
@@ -71,6 +75,10 @@ static const uintptr_t kFindRoom      = 0x140435680; // room at a cell of 30 x 2
 static const uintptr_t kAddToRoom     = 0x140435BB0; // puts an object into one of a room's lists
 static const uintptr_t kNewEnemy      = 0x1402B0270; // the game's enemy spawner: builds an enemy by type and puts it into its room
 static const uintptr_t kWarpIn        = 0x140596EA0; // hides a new enemy for a second, as for enemies spawned in online play
+static const uintptr_t kWarp          = 0x14056C240; // moves players to a place, as the developers' debug menu does
+static const uintptr_t kShrines       = 0x144B692F0; // vector of the level's fight shrine teleporters
+static const uintptr_t kMachinePopup  = 0x1408891A8; // vtable of the popup shown at a machine
+static const uintptr_t kRooms         = 0x144D89118; // std::vector of 0x20 bytes per room, the room's pointer at +0x10
 static const uintptr_t kItemText      = 0x140418750; // description for the character, where it differs
 
 static const uintptr_t kAddItem       = 0x1404B1440; // gives the player an item, with its effect
@@ -194,7 +202,8 @@ enum { kIdStuck = 0x44, kIdCheatMenu = 0xF0, kIdRefillHealth = 0xF1, kIdRefillEn
        kIdSaveRows = 0x300 /* + row * 3 + (0 minus, 1 number, 2 plus) */, kIdObjectRows = 0x380 /* + row */,
        kIdEnemyTabs = 0x400 /* + tab */, kIdEnemyTiles = 0x410 /* + tile */, kIdEnemyTiers = 0x420 /* + tier */,
        kIdViewport = 0xFA, kIdViewRows = 0x430 /* + row * 3 + (0 minus, 1 value, 2 plus) */,
-       kIdTapes = 0xFB, kIdTapeRows = 0x440 /* + row */ };
+       kIdTapes = 0xFB, kIdTapeRows = 0x440 /* + row */,
+       kIdWarps = 0xFC, kIdWarpRows = 0x450 /* + row */ };
 enum { kLeft, kRight, kUp, kDown };
 enum { kAlignCenter = 0x02, kAlignLeft = 0x08, kAlignRight = 0x20 };
 enum { kCodeFirstButton = 0x69, kCodeSecondButton = 0x6B };
@@ -213,12 +222,12 @@ static wchar_t g_configPath[MAX_PATH];
 static bool g_enabled;                                // the checkbox
 static int32_t g_keys[2][2] = { { 0x2E, 6 }, { 0x2E, 6 } }; // [player][keyboard, controller]
 static int32_t g_returnScreen;       // settings page to go back to, 0 = our dialog is closed
-static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow, kTapeWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
+static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow, kTapeWindow, kWarpWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
 static int32_t g_cheatPlayer;        // ID of the player who opened the cheat window
 static int32_t g_typing = -1;        // number being typed: row of the "Save data" window, -1 = none
 static bool g_saveChanged;           // Memoria or Titan Shards changed, but not yet written to the save file
 static int32_t g_statColumn;         // last used column of the stat buttons: side * 2 + (0 minus, 1 plus)
-static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts, kTapeTexts } g_texts; // texts for the screen being built
+static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts, kTapeTexts, kWarpTexts } g_texts; // texts for the screen being built
 
 template <class T> static T At(uintptr_t address) {
     return reinterpret_cast<T>(address - kPreferredBase + g_base);
@@ -258,7 +267,12 @@ typedef uint64_t (*PlayerUpdateFn)(uint8_t *player, double time);
 typedef void *(*TakeDamageFn)(uint8_t *player, void *result, int64_t damage, uint8_t apply, uint8_t, uint8_t, uint8_t);
 typedef int32_t (*UseEnergyFn)(uint8_t *player, int64_t amount);
 typedef void (*FillInputFn)(uint8_t *input, const void *now, const void *before, const void *bindings, int32_t player);
-typedef bool (*SetMatrixFn)(void *context, void *name, const float *matrix);
+typedef bool (*SetMatrixFn)(void *context, GameString *name, const float *matrix);
+struct TextBox { double x, y; int32_t width, height; };
+typedef uint64_t (*DrawTextFn)(void *font, const wchar_t *text, uint64_t length, const TextBox *box, uint8_t align, const void *color, uint32_t count, uint8_t inWorld);
+typedef uint64_t (*DrawPromptFn)(void *prompt, Vec2 place, float size, uint32_t kind, float a, int32_t b, int32_t c, int32_t d);
+typedef void *(*NewPromptFn)(void *prompt, float buttonY, float unknown, uint8_t a, Vec2 textPlace, const wchar_t *text, uint8_t b);
+typedef int16_t (*GlyphWidthFn)(void *font, wchar_t c);
 typedef uint8_t *(*NewPickupFn)(void *self, void *world, float x, float y, float, int32_t item, uint8_t upsideDown, int32_t character);
 typedef void (*PushPointerFn)(PointerList *list, uint8_t **where, uint8_t **value);
 typedef void *(*AssignTextureFn)(void *to, const void *from);
@@ -271,6 +285,8 @@ typedef void (*AddToRoomFn)(void *room, void *object, int32_t list);
 typedef uint8_t *(*NewEnemyFn)(void *a, void *b, int32_t type, float x, float y, float, float, float, int32_t, int32_t, int32_t,
                                int16_t tier, int32_t, uint8_t, void *byValue, uint8_t, int32_t roomKind, uint8_t noSwap);
 typedef void (*WarpInFn)(uint8_t *unit);
+typedef void (*WarpFn)(float x, float y, uint8_t everyone, int32_t playerId, uint8_t upsideDown, uint8_t silent);
+typedef Vec2 *(*GetPlaceFn)(void *object, Vec2 *out);
 typedef void (*StartSceneFn)(void *scene, GameString *name); // both free the string
 typedef void (*LoadSceneRoomFn)(void *a, void *b, GameString *file);
 typedef size_t (*FindCharsFn)(const char *text, size_t size, size_t from, const char *what, size_t length);
@@ -305,6 +321,9 @@ static PlayerUpdateFn g_playerUpdate;
 static TakeDamageFn g_takeDamage;
 static UseEnergyFn g_useEnergy;
 static SetMatrixFn g_setMatrix;
+static DrawTextFn g_drawText;
+static DrawPromptFn g_drawPrompt;
+static NewPromptFn g_newPrompt;
 static LoadSceneRoomFn g_loadSceneRoom;
 static FillInputFn g_keysToInput, g_padToInput;
 
@@ -673,6 +692,7 @@ static bool ChangeStat(const Stat &stat, bool plus) {
 }
 
 // ---------------------------------------------------------------- cheat window
+static void CloseCheatWindow(void *menu);
 static bool CheatWindowOpen(void *menu) {
     return g_cheatWindow != kNoWindow && MenuScreen(menu) == kVisibilityPage;
 }
@@ -796,6 +816,7 @@ static void AddMainWindow(void *menu) {
     AddText(menu, { label.x, save + row }, { label.y, row }, kClickable, kIdSaveData, L"Memoria, Shards, Entropy", kAlignRight);
     AddHeading(menu, L"Miscellaneous", { ColumnLeft(menu, 1) - h * 10 / 1080, save });
     AddText(menu, { x[1].label.x, save + row }, { x[1].label.y, row }, kClickable, kIdTapes, L"VHS tapes", kAlignRight);
+    AddText(menu, { x[1].label.x, save + 2 * row }, { x[1].label.y, row }, kClickable, kIdWarps, L"Warps", kAlignRight);
 }
 
 static void AddMoreStats(void *menu) {
@@ -1603,15 +1624,127 @@ static const wchar_t *const kViewLabels[kViewRows] = { L"Zoom", L"Flip horizonta
 
 static bool ViewChanged() { return g_zoom != kNormalZoom || g_flip[0] || g_flip[1]; }
 
-static bool SetMatrixHook(void *context, void *name, const float *matrix) {
-    if (matrix != At<const float *>(kProjection) || !g_enabled || !ViewChanged() || CheatsBlocked())
-        return g_setMatrix(context, name, matrix);
+// Texts in the world (pickups, damage, prices, machines) would be mirrored with the map. While the projection in use is
+// flipped, their world matrix is mirrored once more, around the middle of the text, so they stay where they are.
+static bool g_flippedNow[2];           // the projection the shaders have now is flipped
+static struct { bool on; float x, y; } g_mirror; // world matrices are mirrored around this point
+static bool g_inPrompt, g_inText, g_textPlaced;
+static float g_lastWorld[16];          // the game's own matrix behind the last mirrored one
+static void *g_lastContext;
+
+static bool IsMatrix(const GameString *name, const char *wanted) {
+    const size_t size = strlen(wanted);
+    return name->size == size && !memcmp(name->capacity > 15 ? name->heap : name->local, wanted, size);
+}
+
+static bool SetMatrixHook(void *context, GameString *name, const float *matrix) {
     float changed[16];
-    memcpy(changed, matrix, sizeof changed);
-    const float zoom = kZoomLevels[g_zoom] / 100.0f;
-    changed[0] *= g_flip[0] ? -zoom : zoom; // x and y of the picture; the game's shaders draw both sides of everything
-    changed[5] *= g_flip[1] ? -zoom : zoom;
-    return g_setMatrix(context, name, changed);
+    if (g_mirror.on && IsMatrix(name, "World")) {
+        if (g_inText && g_textPlaced) return g_setMatrix(context, name, matrix); // puts back the matrix from before the text
+        g_textPlaced = g_inText;
+        if (!g_inText) {
+            memcpy(g_lastWorld, matrix, sizeof g_lastWorld);
+            g_lastContext = context;
+        }
+        memcpy(changed, matrix, sizeof changed);
+        for (int32_t axis = 0; axis < 2; ++axis) {
+            if (!g_flippedNow[axis]) continue;
+            for (int32_t i = axis; i < 16; i += 4) changed[i] = -changed[i];
+            changed[12 + axis] += 2 * (axis ? g_mirror.y : g_mirror.x);
+        }
+        return g_setMatrix(context, name, changed);
+    }
+    if (matrix == At<const float *>(kProjection) && g_enabled && ViewChanged() && !CheatsBlocked()) {
+        memcpy(changed, matrix, sizeof changed);
+        const float zoom = kZoomLevels[g_zoom] / 100.0f;
+        changed[0] *= g_flip[0] ? -zoom : zoom; // x and y of the picture; the game's shaders draw both sides of everything
+        changed[5] *= g_flip[1] ? -zoom : zoom;
+        matrix = changed;
+    }
+    if (IsMatrix(name, "Projection")) { // the HUD's own ones have no perspective ([15] = 1); some callers put back a copy of ours
+        const bool perspective = matrix[15] == 0;
+        g_flippedNow[0] = perspective && matrix[0] < 0;
+        g_flippedNow[1] = perspective && matrix[5] < 0;
+    }
+    return g_setMatrix(context, name, matrix);
+}
+
+static uint64_t DrawTextHook(void *font, const wchar_t *text, uint64_t length, const TextBox *box, uint8_t align, const void *color,
+                             uint32_t count, uint8_t inWorld) {
+    enum { kCenterX = 2, kRight = 0x20, kCenterY = 4, kBottom = 0x10 };
+    uint8_t *atlas = Field<uint8_t *>(font, 0x60);
+    if (!inWorld || !atlas || (!g_flippedNow[0] && !g_flippedNow[1])) return g_drawText(font, text, length, box, align, color, count, inWorld);
+    if (!g_inPrompt) {
+        // The text's middle, first in the font's pixels from the top left of the box. A text that isn't centered in its
+        // box has to be measured.
+        const float scale = *At<uint32_t *>(kPictureHeight) / 720.0f, unit = 0.03125f / scale; // world units per pixel
+        const float w = box->width * scale / 2, h = box->height * scale / 2;
+        float x = w / 2, y = h / 2;
+        if (!(align & kCenterX)) {
+            float widest = 0, line = 0;
+            bool tag = false;
+            for (uint64_t i = 0; i < length && text[i]; ++i) {
+                if (text[i] == L'<') tag = true;
+                if (text[i] == L'\n') line = 0;
+                else if (!tag) line += (*(GlyphWidthFn **)font)[0x58 / 8](font, text[i]);
+                if (text[i] == L'>') tag = false;
+                if (line > widest) widest = line;
+            }
+            x = align & kRight ? w - widest / 2 : widest / 2;
+        }
+        if (!(align & kCenterY)) {
+            int32_t lines = 1;
+            for (uint64_t i = 0; i < length && text[i]; ++i) lines += text[i] == L'\n';
+            const float high = (float)lines * Field<int16_t>(atlas, 0x32);
+            y = align & kBottom ? h - high / 2 : high / 2;
+        }
+        const float up = align & kCenterY ? h : align & kBottom ? 2 * h : 0; // how far the game puts the box's top above y
+        g_mirror = { true, (float)box->x + x * unit, (float)box->y + (up - y) * unit };
+    }
+    g_inText = true;
+    g_textPlaced = false;
+    const uint64_t result = g_drawText(font, text, length, box, align, color, count, inWorld);
+    g_inText = g_textPlaced = false;
+    if (!g_inPrompt) g_mirror.on = false;
+    return result;
+}
+
+// The panel with button pictures: mirrored back as a whole, so that its parts keep their order. Upside down, the room
+// that the game leaves for the character between a machine and its panel would be on the wrong side of the machine, so
+// there the button goes right above the machine's base on the screen.
+enum { kButtonY = 0x1D }; // unused byte of the panel: the button's lower edge above the panel's place, in half units
+static void *NewPromptHook(void *prompt, float buttonY, float unknown, uint8_t a, Vec2 textPlace, const wchar_t *text, uint8_t b) {
+    void *result = g_newPrompt(prompt, buttonY, unknown, a, textPlace, text, b);
+    Field<uint8_t>(prompt, kButtonY) = buttonY > 0 && buttonY < 100 ? (uint8_t)(buttonY * 2 + 0.5f) : 0;
+    return result;
+}
+
+static float PromptMirrorY(void *prompt, float placeY) {
+    const PointerList &objects = *At<PointerList *>(kObjects);
+    for (uint8_t **o = objects.begin; o != objects.end; ++o) {
+        if (!*o || Field<int32_t>(*o, 0x4C) != 0x100 || Field<void *>(*o, 0x168) != prompt) continue; // its machine
+        const float button = placeY + Field<uint8_t>(prompt, kButtonY) / 2.0f + 1; // middle of the picture
+        const float wanted = Field<float>(*o, 0x2AC) - 1.25f;                      // the machine's base
+        return (button + wanted) / 2;
+    }
+    return placeY;
+}
+
+static uint64_t DrawPromptHook(void *prompt, Vec2 place, float size, uint32_t kind, float a, int32_t b, int32_t c, int32_t d) {
+    if (!g_flippedNow[0] && !g_flippedNow[1]) return g_drawPrompt(prompt, place, size, kind, a, b, c, d);
+    g_mirror = { true, place.x, g_flippedNow[1] ? PromptMirrorY(prompt, place.y) : place.y };
+    g_inPrompt = true;
+    g_lastContext = nullptr;
+    const uint64_t result = g_drawPrompt(prompt, place, size, kind, a, b, c, d);
+    g_inPrompt = g_mirror.on = false;
+    if (g_lastContext) { // leave the matrix the game expects
+        GameString name = {};
+        strcpy_s(name.local, "World");
+        name.size = 5;
+        name.capacity = 15;
+        g_setMatrix(g_lastContext, &name, g_lastWorld);
+    }
+    return result;
 }
 
 // With a flipped picture the character's directions follow the screen: the game's input struct of a local player
@@ -1926,6 +2059,103 @@ static void AddTapes(void *menu) {
         AddText(menu, { left, below + (i + 2) * row }, { 1340 * u, row }, kPanel, 0, notes[i], kAlignCenter);
 }
 
+// ---------------------------------------------------------------- "Warps" window
+// The warps of the developers' debug menu, which searches the objects of all rooms in the same way. Glory Zones and
+// fight shrines can appear several times in a level, so used ones are skipped (the debug menu doesn't do that).
+enum { kBossGate = 0xFC, kMachine = 0x100 }; // class of an object
+struct Warp { const wchar_t *label, *missing; int32_t types[2]; }; // machine types, none = the boss gate
+static const Warp kWarps[] = {
+    { L"Warp to next level",     L"There is no exit in this level.",               { 0x3D, 0x3D } },
+    { L"Warp to boss",           L"There is no boss door in this level.",          {} },
+    { L"Warp to trader",         L"There is no trader in this level.",             { 0x24, 0x24 } },
+    { L"Warp to prototype room", L"There is no prototype room in this level.",     { 0x30, 0x30 } },
+    { L"Warp to Delta",          L"Delta is not in this level.",                   { 0x22, 0x23 } },
+    { L"Warp to fight shrine",   L"There is no unused fight shrine in this level.", { 0x3A, 0x3A } },
+    { L"Warp to Glory Zone",     L"There is no unused Glory Zone in this level.",   { 0x2F, 0x31 } },
+    { L"Warp to shop",           L"There is no shop in this level.",               { 0x2D, 0x2D } },
+};
+enum { kWarpCount = ARRAYSIZE(kWarps), kStageSerpent = 13 };
+static_assert(kIdTapeRows + kTapeCount <= kIdWarpRows, "widget IDs");
+static void *g_warpInfo; // valid while the window is open
+
+// Shops, prototype rooms, Glory Zones and fight shrines also have teleporters inside their side rooms.
+static bool IsEntrance(uint8_t *machine, int32_t type) {
+    if (type == 0x2D || type == 0x30 || type == 0x2F || type == 0x31) return Field<int32_t>(machine, 0x204) == 0; // part number
+    if (type != 0x3A) return true;
+    const PointerList &shrines = *At<PointerList *>(kShrines); // as 0x1401A9B00: a level with more than three has two entrances
+    return shrines.begin == shrines.end || Field<uint32_t>(machine, 0x400) <= (shrines.end - shrines.begin > 3 ? 1u : 0u);
+}
+
+static bool IsUsed(uint8_t *machine, int32_t type) {
+    if (type == 0x3A) return Field<uint8_t>(machine, 0x248) || Field<uint8_t>(machine, 0x91); // finished, or activated
+    if (type != 0x2F && type != 0x31) return false;
+    uint8_t *popup = Field<uint8_t *>(machine, 0x168); // the game keeps "used" in the entrance's popup
+    return popup && *(void **)popup == At<void *>(kMachinePopup) && Field<uint8_t>(popup, 0x58);
+}
+
+static bool FindWarp(const Warp &warp, Vec2 &place) {
+    struct Room { uint64_t unknown[2]; uint8_t *room; uint64_t unknown2; };
+    struct RoomList { Room *begin, *end; };
+    const RoomList &rooms = *At<RoomList *>(kRooms);
+    // The Serpent's level runs from right to left: there the first gate is the rightmost one. (The debug menu wants that
+    // too, but starts its search at the wrong end and never finds a gate there.)
+    const bool leftwards = *At<int32_t *>(kStage) == kStageSerpent;
+    bool found = false;
+    for (const Room *r = rooms.begin; r != rooms.end; ++r) {
+        if (!r->room) continue;
+        const PointerList &objects = Field<PointerList>(r->room, 0x418);
+        for (uint8_t **o = objects.begin; o != objects.end; ++o) {
+            if (!*o) continue;
+            const int32_t kind = Field<int32_t>(*o, 0x4C);
+            if (warp.types[0] && kind == kMachine) {
+                const int32_t type = Field<int32_t>(*o, 0x254);
+                if ((type != warp.types[0] && type != warp.types[1]) || !IsEntrance(*o, type) || IsUsed(*o, type)) continue;
+                (*(GetPlaceFn **)*o)[0xE0 / 8](*o, &place);
+                found = true;
+            } else if (!warp.types[0] && kind == kBossGate) {
+                const Vec2 *corners = Field<Vec2 *>(*o, 0x1B8);
+                if (!corners || Field<int32_t>(*o, 0x1D4) >= 0x26) continue; // a challenge gate
+                const Vec2 before = { (corners[0].x + corners[2].x) / 2 + (leftwards ? 1 : -3), (corners[0].y + corners[2].y) / 2 };
+                if (found && (leftwards ? before.x <= place.x : before.x >= place.x)) continue;
+                place = before;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+static void AddWarps(void *menu) {
+    const float w = (float)Field<uint32_t>(menu, 0x94), h = (float)Field<uint32_t>(menu, 0x90);
+    const float u = h / 1080, row = h * 0.03f, top = h * 0.18f + row, x = w / 2 - 330 * u;
+    if (wchar_t *title = WidgetText(FindClass(menu, kTitleClass))) wcscpy_s(title, 32, L"Warps");
+    for (int32_t i = 0; i < kWarpCount; ++i) {
+        const float y = top + i * row;
+        if (i % 2 == 0) AddPanel(menu, { x, y }, { 660 * u, row });
+        AddText(menu, { x, y }, { 660 * u, row }, kClickable, kIdWarpRows + i, kWarps[i].label, kAlignCenter);
+    }
+    const float below = top + (kWarpCount + 1) * row;
+    g_warpInfo = AddText(menu, { w / 2 - 670 * u, below }, { 1340 * u, row }, kPanel, 0, L" ", kAlignCenter);
+    AddText(menu, { w / 2 - 670 * u, below + 2 * row }, { 1340 * u, row }, kPanel, 0,
+            L"Moves you to that place in the current level. In co-op, all players are moved.", kAlignCenter);
+}
+
+static bool ClickWarpWindow(void *menu, int32_t id) { // false: no warp, the window stays open
+    const int32_t i = id - kIdWarpRows;
+    if (i < 0 || i >= kWarpCount) return true;
+    Vec2 place = {};
+    const wchar_t *reason = !LivingCheatPlayer() ? L"Only while you are alive." :
+                            *At<uint8_t *>(kSceneActive) ? L"Not while a scene is running." :
+                            !FindWarp(kWarps[i], place) ? kWarps[i].missing : nullptr;
+    if (reason) {
+        if (wchar_t *info = WidgetText(g_warpInfo)) wcscpy_s(info, 128, reason);
+        return false;
+    }
+    CloseCheatWindow(menu);
+    At<WarpFn>(kWarp)(place.x, place.y, 1, g_cheatPlayer, 0, 1); // the debug menu's arguments
+    return true;
+}
+
 // ---------------------------------------------------------------- moving, opening and closing
 // The game only moves up and down on this page and ignores columns. Up/down: stay in the column by hiding the
 // others for a moment. Left/right: go to the nearest button of the next column, among the cheats or among the stats.
@@ -1942,7 +2172,7 @@ static bool MoveHook(void *menu, uint32_t direction) {
     if (side >= 0 && g_statColumn / 2 != side) g_statColumn = side * 2 + 1;
     if (direction <= kRight && g_cheatWindow == kMainWindow && !InputBlocked(menu)) { // buttons side by side below the stats
         const int32_t id = SelectedId(menu);
-        const int32_t other = id == kIdSaveData ? kIdTapes : id == kIdTapes ? kIdSaveData : id == kIdViewport ? kIdSpawnAugs :
+        const int32_t other = id == kIdSaveData ? kIdTapes : id == kIdTapes || id == kIdWarps ? kIdSaveData : id == kIdViewport ? kIdSpawnAugs :
                               id >= kIdSpawnAugs && id <= kIdSpawnEnemies ? kIdViewport : 0; // kIdSaveData is handled before
         if (void *button = other ? FindClickable(menu, other) : nullptr) {
             Select(menu, button);
@@ -1996,6 +2226,7 @@ static const SubWindow kSubWindows[] = { // the button in the main window and wh
     { kIdMoreStats, kMoreWindow, kMoreTexts }, { kIdSpawnAugs, kAugWindow, kAugTexts }, { kIdSaveData, kSaveWindow, kSaveTexts },
     { kIdSpawnObjects, kObjectWindow, kObjectTexts }, { kIdSpawnEnemies, kEnemyWindow, kEnemyTexts },
     { kIdViewport, kViewWindow, kViewTexts }, { kIdTapes, kTapeWindow, kTapeTexts },
+    { kIdWarps, kWarpWindow, kWarpTexts },
 };
 
 static void ShowSubWindow(void *menu, const SubWindow &sub) {
@@ -2009,6 +2240,8 @@ static void ShowSubWindow(void *menu, const SubWindow &sub) {
         if (void *first = FindClickable(menu, kIdObjectRows)) Select(menu, first);
     } else if (sub.window == kTapeWindow) {
         if (void *first = FindClickable(menu, kIdTapeRows)) Select(menu, first);
+    } else if (sub.window == kWarpWindow) {
+        if (void *first = FindClickable(menu, kIdWarpRows)) Select(menu, first);
     } else if (sub.window == kViewWindow) {
         if (void *first = FindClickable(menu, kIdViewRows + 1)) Select(menu, first);
     } else if (sub.window == kEnemyWindow) {
@@ -2089,6 +2322,10 @@ static void ClickCheatWindow(void *menu, void *widget) {
     }
     if (g_cheatWindow == kViewWindow) {
         if (!ClickViewWindow(id)) SetClickSound(menu, kSoundDenied);
+        return;
+    }
+    if (g_cheatWindow == kWarpWindow) {
+        if (!ClickWarpWindow(menu, id)) SetClickSound(menu, kSoundDenied);
         return;
     }
     if (g_cheatWindow == kTapeWindow) {
@@ -2263,6 +2500,7 @@ static void RefreshValuesHook(void *menu) {
     if (g_texts == kEnemyTexts) AddEnemies(menu);
     if (g_texts == kViewTexts) AddViewport(menu);
     if (g_texts == kTapeTexts) AddTapes(menu);
+    if (g_texts == kWarpTexts) AddWarps(menu);
     if (g_texts != kCheatTexts && g_texts != kMoreTexts) return;
     if (g_texts == kCheatTexts) AddMainWindow(menu);
     else AddMoreStats(menu);
@@ -2370,6 +2608,7 @@ static const wchar_t *GetTextHook(GameString *key) {
         { kEnemyTexts, "menu_visibility", L"Enemies" }, // replaced by the name of the level
         { kViewTexts, "menu_visibility", L"Camera" },
         { kTapeTexts, "menu_visibility", L"Cut content" },
+        { kWarpTexts, "menu_visibility", L"Current level" },
     };
     const wchar_t *replacement = nullptr;
     if (g_texts != kGameTexts) {
@@ -2414,6 +2653,9 @@ static Hook g_hooks[] = { // the moved instructions do not depend on their posit
     { kKeysToInput,   5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)KeysToInputHook,  (void **)&g_keysToInput },
     { kPadToInput,    5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)PadToInputHook,   (void **)&g_padToInput },
     { kSetMatrix,     6, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x70 }, (void *)SetMatrixHook,    (void **)&g_setMatrix },
+    { kDrawText,      7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20 }, (void *)DrawTextHook,   (void **)&g_drawText },
+    { kNewPrompt,     7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 }, (void *)NewPromptHook, (void **)&g_newPrompt },
+    { kDrawPrompt,    7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20 }, (void *)DrawPromptHook, (void **)&g_drawPrompt },
     { kLoadSceneRoom, 5, { 0x48, 0x89, 0x5C, 0x24, 0x20 }, (void *)LoadSceneRoomHook, (void **)&g_loadSceneRoom },
     { kFindInHeader,  5, { 0xE8, 0x62, 0xEE, 0xA6, 0xFF }, (void *)FindInHeaderHook,  nullptr },
     { kFindInBuilder, 5, { 0xE8, 0x27, 0xA7, 0xA6, 0xFF }, (void *)FindInBuilderHook, nullptr },
