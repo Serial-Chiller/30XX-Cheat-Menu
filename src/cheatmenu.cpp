@@ -84,6 +84,22 @@ static const uintptr_t kEntropyCleared = 0x140A7C424; // int32_t: highest entrop
 static const uintptr_t kRequestSave   = 0x14027D660; // writes a file at the end of the frame, 0 = the save file
 static const uintptr_t kMoveSound     = 0x1403A7700; // sound ID for the newly selected widget
 
+static const uintptr_t kStartScene    = 0x14021C030; // reads data/scripts/<name>.ssc and starts it as a scene
+static const uintptr_t kLoadSceneRoom = 0x1402B8DC0; // a scene's LOAD line: builds its room far away from the level
+static const uintptr_t kScene         = 0x144B6A220; // the scene object, begins with its std::vector<SceneLine>
+static const uintptr_t kSceneActive   = 0x144B6A23C; // bool
+static const uintptr_t kStage         = 0x140964B90; // int32_t: decides which tiles a new room gets
+static const uintptr_t kLevel         = 0x140964B68; // int32_t: 0 = HQ
+static const uintptr_t kFindInHeader  = 0x1405BBF79; // two calls that look for "reversaldevice" in a room's file name,
+static const uintptr_t kFindInBuilder = 0x1405BE284; // while the header is read and while the tiles are built
+static const uintptr_t kFindChars     = 0x14002ADE0; // the functions they call
+static const uintptr_t kFindString    = 0x1400289B0;
+static const uintptr_t kLevelFile     = 0x140965160; // std::string: file name of the current level, e.g. the HQ's
+static const uintptr_t kLevelBounds   = 0x144A84304; // int32_t[4]: extent of the level, for the camera
+static const uintptr_t kRespawn       = 0x144DB78E8; // Vec2, overwritten whenever a room is built in the HQ
+static const uintptr_t kAssignChars   = 0x14000F9F0; // std::string: assign(characters, length)
+static const uintptr_t kAssertImport  = 0x14078DB08; // the game's pointer to _wassert
+
 static const uintptr_t kMenu          = 0x144B67700;
 static const uintptr_t kMenuClock     = 0x140A7A220; // double
 static const uintptr_t kOptions       = 0x144B6AD00; // options object
@@ -139,6 +155,8 @@ struct OptionList { Option *begin, *end, *capacity; };
 struct PointerList { uint8_t **begin, **end, **capacity; };
 struct GameString { union { char local[16]; char *heap; }; size_t size, capacity; };
 struct Vec2 { float x, y; };
+struct SceneLine { GameString actor; int32_t command, unknown; double time; GameString text; int32_t x, y, z, unknown2; };
+static_assert(sizeof(SceneLine) == 0x60 && offsetof(SceneLine, text) == 0x30 && offsetof(SceneLine, x) == 0x50, "SceneLine");
 
 template <class T> static T &Field(void *object, size_t offset) {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(object) + offset);
@@ -175,7 +193,8 @@ enum { kIdStuck = 0x44, kIdCheatMenu = 0xF0, kIdRefillHealth = 0xF1, kIdRefillEn
        kIdAugTabs = 0x200 /* + page */, kIdAugTiles = 0x280 /* + tile */,
        kIdSaveRows = 0x300 /* + row * 3 + (0 minus, 1 number, 2 plus) */, kIdObjectRows = 0x380 /* + row */,
        kIdEnemyTabs = 0x400 /* + tab */, kIdEnemyTiles = 0x410 /* + tile */, kIdEnemyTiers = 0x420 /* + tier */,
-       kIdViewport = 0xFA, kIdViewRows = 0x430 /* + row * 3 + (0 minus, 1 value, 2 plus) */ };
+       kIdViewport = 0xFA, kIdViewRows = 0x430 /* + row * 3 + (0 minus, 1 value, 2 plus) */,
+       kIdTapes = 0xFB, kIdTapeRows = 0x440 /* + row */ };
 enum { kLeft, kRight, kUp, kDown };
 enum { kAlignCenter = 0x02, kAlignLeft = 0x08, kAlignRight = 0x20 };
 enum { kCodeFirstButton = 0x69, kCodeSecondButton = 0x6B };
@@ -194,12 +213,12 @@ static wchar_t g_configPath[MAX_PATH];
 static bool g_enabled;                                // the checkbox
 static int32_t g_keys[2][2] = { { 0x2E, 6 }, { 0x2E, 6 } }; // [player][keyboard, controller]
 static int32_t g_returnScreen;       // settings page to go back to, 0 = our dialog is closed
-static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
+static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow, kTapeWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
 static int32_t g_cheatPlayer;        // ID of the player who opened the cheat window
 static int32_t g_typing = -1;        // number being typed: row of the "Save data" window, -1 = none
 static bool g_saveChanged;           // Memoria or Titan Shards changed, but not yet written to the save file
 static int32_t g_statColumn;         // last used column of the stat buttons: side * 2 + (0 minus, 1 plus)
-static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts } g_texts; // texts for the screen being built
+static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts, kTapeTexts } g_texts; // texts for the screen being built
 
 template <class T> static T At(uintptr_t address) {
     return reinterpret_cast<T>(address - kPreferredBase + g_base);
@@ -252,6 +271,12 @@ typedef void (*AddToRoomFn)(void *room, void *object, int32_t list);
 typedef uint8_t *(*NewEnemyFn)(void *a, void *b, int32_t type, float x, float y, float, float, float, int32_t, int32_t, int32_t,
                                int16_t tier, int32_t, uint8_t, void *byValue, uint8_t, int32_t roomKind, uint8_t noSwap);
 typedef void (*WarpInFn)(uint8_t *unit);
+typedef void (*StartSceneFn)(void *scene, GameString *name); // both free the string
+typedef void (*LoadSceneRoomFn)(void *a, void *b, GameString *file);
+typedef size_t (*FindCharsFn)(const char *text, size_t size, size_t from, const char *what, size_t length);
+typedef size_t (*FindStringFn)(const GameString *text, const char *what, size_t from);
+typedef void *(*AssignCharsFn)(GameString *to, const char *text, size_t size);
+typedef void (*AssertFn)(const wchar_t *expression, const wchar_t *file, unsigned line);
 typedef bool (*IsTypingFn)(void *menu);
 typedef bool (*TypeKeyFn)(void *menu, uint8_t device, int32_t key, uint8_t shift);
 typedef void (*AddItemFn)(uint8_t *player, int32_t item, uint8_t);
@@ -280,6 +305,7 @@ static PlayerUpdateFn g_playerUpdate;
 static TakeDamageFn g_takeDamage;
 static UseEnergyFn g_useEnergy;
 static SetMatrixFn g_setMatrix;
+static LoadSceneRoomFn g_loadSceneRoom;
 static FillInputFn g_keysToInput, g_padToInput;
 
 static OptionList *MainOptions()       { return At<OptionList *>(kOptions + 0x20); }
@@ -764,10 +790,12 @@ static void AddMainWindow(void *menu) {
     AddText(menu, { label.x, spawn + row }, { label.y, row }, kClickable, kIdSpawnAugs, L"Spawn augs", kAlignRight);
     AddText(menu, { label.x, spawn + 2 * row }, { label.y, row }, kClickable, kIdSpawnObjects, L"Spawn objects", kAlignRight);
     AddText(menu, { label.x, spawn + 3 * row }, { label.y, row }, kClickable, kIdSpawnEnemies, L"Spawn enemies", kAlignRight);
+    AddHeading(menu, L"View", { ColumnLeft(menu, 1) - h * 10 / 1080, spawn });
+    AddText(menu, { x[1].label.x, spawn + row }, { x[1].label.y, row }, kClickable, kIdViewport, L"Zoom and flip", kAlignRight);
     AddHeading(menu, L"Save data", { left, save });
     AddText(menu, { label.x, save + row }, { label.y, row }, kClickable, kIdSaveData, L"Memoria, Shards, Entropy", kAlignRight);
-    AddHeading(menu, L"View", { ColumnLeft(menu, 1) - h * 10 / 1080, save });
-    AddText(menu, { x[1].label.x, save + row }, { x[1].label.y, row }, kClickable, kIdViewport, L"Zoom and flip", kAlignRight);
+    AddHeading(menu, L"Miscellaneous", { ColumnLeft(menu, 1) - h * 10 / 1080, save });
+    AddText(menu, { x[1].label.x, save + row }, { x[1].label.y, row }, kClickable, kIdTapes, L"VHS tapes", kAlignRight);
 }
 
 static void AddMoreStats(void *menu) {
@@ -1690,6 +1718,214 @@ static bool MoveInViewWindow(void *menu, uint32_t direction) { // as in the "Sav
     return true;
 }
 
+// ---------------------------------------------------------------- "VHS tapes" window
+// Cut content: the HQ once had a VCR for tapes found in the levels. The scripts of three tapes, their texts, the lab
+// they take place in and the scene player are still in the game; only the VCR and the tapes are gone.
+struct Tape { const char *script; const wchar_t *title, *text; };
+static const Tape kTapes[] = {
+    { "mcwork1",       L"The Communicator",     L"Eleanor tinkers into the night on some kind of communicator." },
+    { "beautycreator", L"The Beauty Projector", L"Alexia shows off her latest, greatest invention." },
+    { "dally1",        L"Shaped Like a Friend", L"The gang gets a new friend." },
+};
+enum { kTapeCount = ARRAYSIZE(kTapes) };
+enum { kSceneCreate = 7, kStageHighvault = 7, kSceneShift = -1500, kSoundTape = 0x4EE };
+static void *g_tapeInfo; // valid while the window is open
+static bool g_tapePlaying, g_tapeAlexiaTurned;
+
+static const char *Chars(const GameString &s) { return s.capacity > 15 ? s.heap : s.local; }
+
+// A CREATE line takes an object that already has the character's name, e.g. the Eleanor of the HQ, away from its place
+// instead of making a new one. While a tape plays, such objects are called "#ELEANOR" etc.
+static void HideNames(bool hide) {
+    static const char *const names[] = { "ELEANOR", "ALEXIASCENE", "DALLYSCENE", "RAMEN", "COMMUNICATOR", "BEAUTY" };
+    const PointerList &objects = *At<PointerList *>(kObjects);
+    for (uint8_t **o = objects.begin; o != objects.end; ++o) {
+        if (!*o) continue;
+        GameString &name = Field<GameString>(*o, 0xA0);
+        const char *current = Chars(name);
+        if (name.capacity < 15 || (!hide && *current != '#')) continue;
+        for (const char *n : names)
+            if (!strcmp(hide ? current : current + 1, n)) {
+                name.size = strlen(n) + hide;
+                sprintf_s(const_cast<char *>(Chars(name)), 16, hide ? "#%s" : "%s", n);
+                break;
+            }
+    }
+}
+
+static const wchar_t *WhyNoTape() { // null: a tape can be played
+    void *network = At<void *>(kNetwork);
+    if (*At<uint8_t *>(kSceneActive)) return L"Another scene is still running.";
+    if (*At<int32_t *>(kLevel) != 0) return L"Tapes can only be watched in the HQ.";
+    if (At<IsOnlineFn>(kIsOnlineB)(network) || At<IsOnlineFn>(kIsOnlineA)(network)) return L"Tapes can't be watched in an online game.";
+    return LivingCheatPlayer() ? nullptr : L"Only while you are alive.";
+}
+
+// ---- if a tape crashes the game: where it happened, in CheatMenu_tape_error.txt
+static AssertFn g_assert;
+static int32_t g_tapeErrors;
+
+static void LogTapeError(const wchar_t *what, const uint64_t *stack, size_t count) {
+    if (!g_tapePlaying || ++g_tapeErrors > 5) return;
+    FILE *f;
+    if (_wfopen_s(&f, L"CheatMenu_tape_error.txt", g_tapeErrors == 1 ? L"w" : L"a")) return;
+    fprintf(f, "%ls\n", what);
+    int32_t shown = 0; // whatever looks like a return address into the game's code
+    for (size_t i = 0; i < count && shown < 40; ++i)
+        if (stack[i] > g_base + 0x1000 && stack[i] < g_base + 0x78D000)
+            fprintf(f, "  %llx\n", (unsigned long long)(stack[i] - g_base + kPreferredBase)), ++shown;
+    fclose(f);
+}
+
+static LONG CALLBACK TapeException(EXCEPTION_POINTERS *e) {
+    const DWORD code = e->ExceptionRecord->ExceptionCode;
+    if (g_tapePlaying && code >= 0xC0000000) {
+        wchar_t text[128];
+        swprintf_s(text, L"exception %08lx at %llx", code,
+                   (unsigned long long)((uintptr_t)e->ExceptionRecord->ExceptionAddress - g_base + kPreferredBase));
+        const uint64_t *stack = (const uint64_t *)e->ContextRecord->Rsp;
+        MEMORY_BASIC_INFORMATION area;
+        size_t count = 0;
+        if (code != STATUS_STACK_OVERFLOW && VirtualQuery(stack, &area, sizeof(area)))
+            count = min(((const uint8_t *)area.BaseAddress + area.RegionSize - (const uint8_t *)stack) / sizeof(uint64_t), (size_t)4096);
+        LogTapeError(text, stack, count);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void TapeAssert(const wchar_t *expression, const wchar_t *file, unsigned line) {
+    wchar_t text[512];
+    _snwprintf_s(text, _TRUNCATE, L"assertion \"%ls\", %ls:%u", expression, file, line);
+    void *stack[40];
+    LogTapeError(text, (const uint64_t *)stack, RtlCaptureStackBackTrace(0, 40, stack, nullptr));
+    g_assert(expression, file, line);
+}
+
+static void WatchForErrors() { // once, when the first tape is started
+    if (g_assert) return;
+    AssertFn *import = At<AssertFn *>(kAssertImport);
+    DWORD old;
+    g_assert = *import;
+    if (VirtualProtect(import, sizeof(*import), PAGE_READWRITE, &old)) {
+        *import = TapeAssert;
+        VirtualProtect(import, sizeof(*import), old, &old);
+    }
+    AddVectoredExceptionHandler(1, TapeException);
+}
+
+static void PlayTape(const Tape &tape) { // what the old play button did
+    WatchForErrors();
+    HideNames(true);
+    g_tapePlaying = true;
+    g_tapeAlexiaTurned = false;
+    g_tapeErrors = 0;
+    GameString name = {};
+    strcpy_s(name.local, tape.script);
+    name.size = strlen(tape.script), name.capacity = 15;
+    At<StartSceneFn>(kStartScene)(At<void *>(kScene), &name);
+    // The scripts are older than the current scene room, which lies 1500 units farther left than the lab once did.
+    struct { SceneLine *begin, *end; } &lines = *At<decltype(&lines)>(kScene);
+    for (SceneLine *l = lines.begin; l != lines.end; ++l)
+        if (l->command == kSceneCreate) {
+            if (!strcmp(Chars(l->text), "nil")) l->x += kSceneShift;
+            // Places relative to a character no longer fit the pictures: the projector covers Alexia, who should work on it to
+            // her left, and Eleanor welds the air beside the communicator. Farther left, the projector
+            // touches Alexia's hands, and the communicator covers Eleanor's, as if she worked behind it.
+            if (!strcmp(Chars(l->actor), "BEAUTY")) l->x -= 2;
+            if (!strcmp(Chars(l->actor), "COMMUNICATOR")) l->x -= 3;
+        }
+    PlayMenuSound(kSoundTape);
+}
+
+// What loading the lab changes in the HQ and the game never puts back
+static struct { bool saved; char file[260]; int32_t bounds[4]; Vec2 respawn; } g_hq;
+
+static void SaveHq() {
+    const char *file = Chars(*At<GameString *>(kLevelFile));
+    g_hq.saved = strlen(file) < sizeof(g_hq.file);
+    if (!g_hq.saved) return;
+    strcpy_s(g_hq.file, file);
+    memcpy(g_hq.bounds, At<void *>(kLevelBounds), sizeof(g_hq.bounds));
+    g_hq.respawn = *At<Vec2 *>(kRespawn);
+}
+
+static void RestoreHq() {
+    GameString &file = *At<GameString *>(kLevelFile);
+    if (g_hq.saved && *At<int32_t *>(kLevel) == 0 && file.size == 0) { // otherwise another level was loaded meanwhile
+        At<AssignCharsFn>(kAssignChars)(&file, g_hq.file, strlen(g_hq.file));
+        memcpy(At<void *>(kLevelBounds), g_hq.bounds, sizeof(g_hq.bounds));
+        *At<Vec2 *>(kRespawn) = g_hq.respawn;
+    }
+    g_hq.saved = false;
+}
+
+// A new Alexia is mirrored in the HQ, but the scripts want her as drawn: working to the left, reaching to the right.
+static void TurnAlexia() {
+    const PointerList &objects = *At<PointerList *>(kObjects);
+    for (uint8_t **o = objects.begin; o != objects.end && !g_tapeAlexiaTurned; ++o)
+        if (*o && !strcmp(Chars(Field<GameString>(*o, 0xA0)), "ALEXIASCENE")) {
+            Field<uint8_t>(*o, 0x158) = 0; // mirrored; later the game sets it when she walks
+            g_tapeAlexiaTurned = true;
+        }
+}
+
+static void WatchTapeEnd() { // every frame without a menu
+    if (!g_tapePlaying) return;
+    if (*At<uint8_t *>(kSceneActive)) return TurnAlexia();
+    g_tapePlaying = false;
+    HideNames(false);
+    RestoreHq();
+}
+
+// The HQ is a file with many rooms ("chunks"). While the player is there, the game also expects chunks in the file of a
+// scene and crashes without them, except for "reversaldevice", the only scene room still in use: it gets a place in
+// the code that reads the header (or a second load of the same file fails) and one in the code that builds the tiles.
+// The lab is a file of the same kind, so it gets the same treatment.
+static const char kLabFile[] = "lab_scene";
+
+static size_t FindInHeaderHook(const char *text, size_t size, size_t from, const char *what, size_t length) {
+    const size_t found = At<FindCharsFn>(kFindChars)(text, size, from, what, length);
+    return found != SIZE_MAX ? found : At<FindCharsFn>(kFindChars)(text, size, 0, kLabFile, sizeof(kLabFile) - 1);
+}
+
+static size_t FindInBuilderHook(const GameString *text, const char *what, size_t from) {
+    const size_t found = At<FindStringFn>(kFindString)(text, what, from);
+    return found != SIZE_MAX ? found : At<FindStringFn>(kFindString)(text, kLabFile, 0);
+}
+
+// The room gets the tiles of the current level, but the lab's tiles are part of Highvault's.
+static void LoadSceneRoomHook(void *a, void *b, GameString *file) {
+    int32_t &stage = *At<int32_t *>(kStage);
+    const int32_t before = stage;
+    if (strstr(Chars(*file), kLabFile)) {
+        stage = kStageHighvault;
+        SaveHq();
+    }
+    g_loadSceneRoom(a, b, file); // frees the string
+    stage = before;
+}
+
+static void AddTapes(void *menu) {
+    const float w = (float)Field<uint32_t>(menu, 0x94), h = (float)Field<uint32_t>(menu, 0x90);
+    const float u = h / 1080, row = h * 0.03f, top = h * 0.18f + row, left = w / 2 - 670 * u;
+    if (wchar_t *title = WidgetText(FindClass(menu, kTitleClass))) wcscpy_s(title, 32, L"VHS tapes");
+    for (int32_t i = 0; i < kTapeCount; ++i) {
+        const float y = top + i * 2.5f * row;
+        AddPanel(menu, { w / 2 - 330 * u, y }, { 660 * u, row });
+        AddText(menu, { w / 2 - 330 * u, y }, { 660 * u, row }, kClickable, kIdTapeRows + i, kTapes[i].title, kAlignCenter);
+        AddText(menu, { left, y + row }, { 1340 * u, row }, kPanel, 0, kTapes[i].text, kAlignCenter);
+    }
+    static const wchar_t *const notes[] = {
+        L"This is cut content: the game once had a VCR for tapes found in the levels.",
+        L"The scenes were never finished and may not play correctly.",
+        L"They can only be watched in the HQ.",
+    };
+    const float below = top + kTapeCount * 2.5f * row + row;
+    g_tapeInfo = AddText(menu, { left, below }, { 1340 * u, row }, kPanel, 0, L" ", kAlignCenter);
+    for (int32_t i = 0; i < (int32_t)ARRAYSIZE(notes); ++i)
+        AddText(menu, { left, below + (i + 2) * row }, { 1340 * u, row }, kPanel, 0, notes[i], kAlignCenter);
+}
+
 // ---------------------------------------------------------------- moving, opening and closing
 // The game only moves up and down on this page and ignores columns. Up/down: stay in the column by hiding the
 // others for a moment. Left/right: go to the nearest button of the next column, among the cheats or among the stats.
@@ -1704,8 +1940,10 @@ static bool MoveHook(void *menu, uint32_t direction) {
     const int32_t column = StatColumn(selected), side = CheatSide(selected);
     if (column >= 0) g_statColumn = column;
     if (side >= 0 && g_statColumn / 2 != side) g_statColumn = side * 2 + 1;
-    if (direction <= kRight && g_cheatWindow == kMainWindow && !InputBlocked(menu)) { // the two buttons at the bottom
-        const int32_t id = SelectedId(menu), other = id == kIdSaveData ? kIdViewport : id == kIdViewport ? kIdSaveData : 0;
+    if (direction <= kRight && g_cheatWindow == kMainWindow && !InputBlocked(menu)) { // buttons side by side below the stats
+        const int32_t id = SelectedId(menu);
+        const int32_t other = id == kIdSaveData ? kIdTapes : id == kIdTapes ? kIdSaveData : id == kIdViewport ? kIdSpawnAugs :
+                              id >= kIdSpawnAugs && id <= kIdSpawnEnemies ? kIdViewport : 0; // kIdSaveData is handled before
         if (void *button = other ? FindClickable(menu, other) : nullptr) {
             Select(menu, button);
             return true;
@@ -1757,7 +1995,7 @@ struct SubWindow { int32_t id; decltype(g_cheatWindow) window; decltype(g_texts)
 static const SubWindow kSubWindows[] = { // the button in the main window and what it opens
     { kIdMoreStats, kMoreWindow, kMoreTexts }, { kIdSpawnAugs, kAugWindow, kAugTexts }, { kIdSaveData, kSaveWindow, kSaveTexts },
     { kIdSpawnObjects, kObjectWindow, kObjectTexts }, { kIdSpawnEnemies, kEnemyWindow, kEnemyTexts },
-    { kIdViewport, kViewWindow, kViewTexts },
+    { kIdViewport, kViewWindow, kViewTexts }, { kIdTapes, kTapeWindow, kTapeTexts },
 };
 
 static void ShowSubWindow(void *menu, const SubWindow &sub) {
@@ -1769,6 +2007,8 @@ static void ShowSubWindow(void *menu, const SubWindow &sub) {
         if (void *first = FindClickable(menu, kIdSaveRows + 1)) Select(menu, first);
     } else if (sub.window == kObjectWindow) {
         if (void *first = FindClickable(menu, kIdObjectRows)) Select(menu, first);
+    } else if (sub.window == kTapeWindow) {
+        if (void *first = FindClickable(menu, kIdTapeRows)) Select(menu, first);
     } else if (sub.window == kViewWindow) {
         if (void *first = FindClickable(menu, kIdViewRows + 1)) Select(menu, first);
     } else if (sub.window == kEnemyWindow) {
@@ -1851,6 +2091,18 @@ static void ClickCheatWindow(void *menu, void *widget) {
         if (!ClickViewWindow(id)) SetClickSound(menu, kSoundDenied);
         return;
     }
+    if (g_cheatWindow == kTapeWindow) {
+        const int32_t tape = id - kIdTapeRows;
+        if (tape < 0 || tape >= kTapeCount) return;
+        if (const wchar_t *reason = WhyNoTape()) {
+            if (wchar_t *info = WidgetText(g_tapeInfo)) wcscpy_s(info, 128, reason);
+            SetClickSound(menu, kSoundDenied);
+            return;
+        }
+        CloseCheatWindow(menu);
+        PlayTape(kTapes[tape]);
+        return;
+    }
     for (const SubWindow &sub : kSubWindows)
         if (sub.id == id) {
             ShowSubWindow(menu, sub);
@@ -1910,6 +2162,7 @@ static int32_t LocalPlayers(uint8_t *(&local)[2]) {
 static void PlayerInputHook() {
     bool newFrame = !*At<uint8_t *>(kInputDone);
     g_playerInput();
+    WatchTapeEnd();
     void *menu = At<void *>(kMenu);
     if (!newFrame || !g_enabled || MenuScreen(menu) != 0 || *At<uint8_t *>(kPauseBlocked)) return;
 
@@ -1918,7 +2171,7 @@ static void PlayerInputHook() {
     const int32_t count = LocalPlayers(local);
     for (int32_t i = 0; i < count; ++i)
         if (PlayerKeyPressed(input, i, count == 1, OurKey(i, 0)) || PlayerButtonPressed(input, i, count == 1, OurKey(i, 1))) {
-            if (CheatsBlocked()) PlayMenuSound(kSoundDenied);
+            if (CheatsBlocked() || g_tapePlaying) PlayMenuSound(kSoundDenied);
             else OpenCheatWindow(menu, local[i]);
             return;
         }
@@ -2009,6 +2262,7 @@ static void RefreshValuesHook(void *menu) {
     if (g_texts == kObjectTexts) AddObjects(menu);
     if (g_texts == kEnemyTexts) AddEnemies(menu);
     if (g_texts == kViewTexts) AddViewport(menu);
+    if (g_texts == kTapeTexts) AddTapes(menu);
     if (g_texts != kCheatTexts && g_texts != kMoreTexts) return;
     if (g_texts == kCheatTexts) AddMainWindow(menu);
     else AddMoreStats(menu);
@@ -2115,6 +2369,7 @@ static const wchar_t *GetTextHook(GameString *key) {
         { kObjectTexts, "menu_visibility", L"From the HQ" },
         { kEnemyTexts, "menu_visibility", L"Enemies" }, // replaced by the name of the level
         { kViewTexts, "menu_visibility", L"Camera" },
+        { kTapeTexts, "menu_visibility", L"Cut content" },
     };
     const wchar_t *replacement = nullptr;
     if (g_texts != kGameTexts) {
@@ -2132,7 +2387,7 @@ struct Hook {
     uint8_t length;       // whole instructions to move, 5 bytes or more
     uint8_t original[9];
     void *detour;
-    void **trampoline;    // null: the function is replaced and its code never runs
+    void **trampoline;    // null: the function is replaced and its code never runs; for a call (E8): only this call
 };
 
 static Hook g_hooks[] = { // the moved instructions do not depend on their position
@@ -2159,6 +2414,9 @@ static Hook g_hooks[] = { // the moved instructions do not depend on their posit
     { kKeysToInput,   5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)KeysToInputHook,  (void **)&g_keysToInput },
     { kPadToInput,    5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)PadToInputHook,   (void **)&g_padToInput },
     { kSetMatrix,     6, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x70 }, (void *)SetMatrixHook,    (void **)&g_setMatrix },
+    { kLoadSceneRoom, 5, { 0x48, 0x89, 0x5C, 0x24, 0x20 }, (void *)LoadSceneRoomHook, (void **)&g_loadSceneRoom },
+    { kFindInHeader,  5, { 0xE8, 0x62, 0xEE, 0xA6, 0xFF }, (void *)FindInHeaderHook,  nullptr },
+    { kFindInBuilder, 5, { 0xE8, 0x27, 0xA7, 0xA6, 0xFF }, (void *)FindInBuilderHook, nullptr },
 };
 
 static uint8_t *AllocateNear(uintptr_t base) { // within reach of a 32-bit relative jump
@@ -2205,7 +2463,7 @@ static const char *Install(uintptr_t base) {
         if (!VirtualProtect(target, 5, PAGE_EXECUTE_READWRITE, &old))
             return "The game code could not be changed in memory.";
         int32_t offset = (int32_t)(relay[i] - (target + 5));
-        target[0] = 0xE9;
+        target[0] = g_hooks[i].original[0] == 0xE8 ? 0xE8 : 0xE9; // a call stays a call
         memcpy(target + 1, &offset, 4);
         VirtualProtect(target, 5, old, &old);
     }
