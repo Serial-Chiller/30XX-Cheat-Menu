@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <utility>
 #include "augs.h"
+#include "enemies.h"
 
 // ---------------------------------------------------------------- game addresses
 static const uint32_t kExeTimestamp = 0x69CC31FD;
@@ -55,10 +57,20 @@ static const uintptr_t kChangePower   = 0x1404CEB30;
 static const uintptr_t kPlayerUpdate  = 0x14048E9F0; // one frame of a player
 static const uintptr_t kTakeDamage    = 0x1404D65C0; // all damage to a player, also instant kills
 static const uintptr_t kUseEnergy     = 0x140595DE0; // every use (and gain) of NRG
+static const uintptr_t kKeysToInput   = 0x1400F3100; // keyboard -> a player's input struct (player +0x1D10)
+static const uintptr_t kPadToInput    = 0x1400F36A0; // controller -> the same struct
+static const uintptr_t kSetMatrix     = 0x14025AD80; // RenderContext_DX9 vtable +0x68: a matrix of the shader, by name
+static const uintptr_t kProjection    = 0x144B6A0C0; // the world camera's projection (float[16]), built each frame by 0x1400C8EA0
 static const uintptr_t kNewPickup     = 0x1403F20A0; // constructor of an item lying in the level
 static const uintptr_t kPushPointer   = 0x14000FE30; // std::vector<void *>: append when it is full
 static const uintptr_t kAssignTexture = 0x14001B550; // std::shared_ptr: copy assignment
 static const uintptr_t kLineClear     = 0x140598340; // no wall between two points?
+static const uintptr_t kNewCharsel    = 0x1400DF850; // constructor of a character portal ("CHARSEL" in the level files)
+static const uintptr_t kNewMachine    = 0x1402D7B00; // constructor of a machine: mirror, shops, doors...
+static const uintptr_t kFindRoom      = 0x140435680; // room at a cell of 30 x 24 world units
+static const uintptr_t kAddToRoom     = 0x140435BB0; // puts an object into one of a room's lists
+static const uintptr_t kNewEnemy      = 0x1402B0270; // the game's enemy spawner: builds an enemy by type and puts it into its room
+static const uintptr_t kWarpIn        = 0x140596EA0; // hides a new enemy for a second, as for enemies spawned in online play
 static const uintptr_t kItemText      = 0x140418750; // description for the character, where it differs
 
 static const uintptr_t kAddItem       = 0x1404B1440; // gives the player an item, with its effect
@@ -93,6 +105,12 @@ static const uintptr_t kFieldSelected = 0x144DAEAF0;
 static const uintptr_t kItemIcons     = 0x144DAF870; // shared_ptr<texture>[item ID], 16 bytes each
 static const uintptr_t kItemInfos     = 0x144D890A0; // std::map<item ID, texts>
 static const uintptr_t kPickups       = 0x144B67558; // std::vector<Pickup *>
+static const uintptr_t kObjects       = 0x144B674F8; // std::vector<sObj *>: machines, portals and other objects of the level
+static const uintptr_t kDeltaUnlocked = 0x140A7A34C; // bool
+static const uintptr_t kSpawnerA      = 0x144DB79A0; // the first two arguments every caller passes to the enemy spawner
+static const uintptr_t kSpawnerB      = 0x144D9B720;
+static const uintptr_t kMinibossMade  = 0x140A80293; // bool: the level had its Giant Rolly or "???"; the spawner then refuses both
+static const uintptr_t kEnemyIcons    = 0x144DAF340; // shared_ptr<texture>[Datalore number], 16 bytes each
 static const uintptr_t kWorld         = 0x140A79BE8;
 static const uintptr_t kZero          = 0x144DAA040; // Vec2 {0, 0}
 static const uintptr_t kHeadingClass  = 0x1408A4048;
@@ -152,9 +170,12 @@ static int32_t &KeybindIndex(void *w)    { return Field<int32_t>(w, 0x1B8); }
 enum { kTargetBack = 0x43 }; // not a screen: means "go back"
 enum { kIdStuck = 0x44, kIdCheatMenu = 0xF0, kIdRefillHealth = 0xF1, kIdRefillEnergy = 0xF2,
        kIdMoreStats = 0xF3, kIdFreezeHealth = 0xF4, kIdFreezeEnergy = 0xF5, kIdSpawnAugs = 0xF6, kIdSaveData = 0xF7,
+       kIdSpawnObjects = 0xF8, kIdSpawnEnemies = 0xF9,
        kIdStatButtons = 0x100 /* + stat * 2 + (0 minus, 1 plus) */, kIdStatValues = 0x180 /* + stat */,
        kIdAugTabs = 0x200 /* + page */, kIdAugTiles = 0x280 /* + tile */,
-       kIdSaveRows = 0x300 /* + row * 3 + (0 minus, 1 number, 2 plus) */ };
+       kIdSaveRows = 0x300 /* + row * 3 + (0 minus, 1 number, 2 plus) */, kIdObjectRows = 0x380 /* + row */,
+       kIdEnemyTabs = 0x400 /* + tab */, kIdEnemyTiles = 0x410 /* + tile */, kIdEnemyTiers = 0x420 /* + tier */,
+       kIdViewport = 0xFA, kIdViewRows = 0x430 /* + row * 3 + (0 minus, 1 value, 2 plus) */ };
 enum { kLeft, kRight, kUp, kDown };
 enum { kAlignCenter = 0x02, kAlignLeft = 0x08, kAlignRight = 0x20 };
 enum { kCodeFirstButton = 0x69, kCodeSecondButton = 0x6B };
@@ -173,12 +194,12 @@ static wchar_t g_configPath[MAX_PATH];
 static bool g_enabled;                                // the checkbox
 static int32_t g_keys[2][2] = { { 0x2E, 6 }, { 0x2E, 6 } }; // [player][keyboard, controller]
 static int32_t g_returnScreen;       // settings page to go back to, 0 = our dialog is closed
-static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
+static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
 static int32_t g_cheatPlayer;        // ID of the player who opened the cheat window
 static int32_t g_typing = -1;        // number being typed: row of the "Save data" window, -1 = none
 static bool g_saveChanged;           // Memoria or Titan Shards changed, but not yet written to the save file
 static int32_t g_statColumn;         // last used column of the stat buttons: side * 2 + (0 minus, 1 plus)
-static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts } g_texts; // texts for the screen being built
+static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts } g_texts; // texts for the screen being built
 
 template <class T> static T At(uintptr_t address) {
     return reinterpret_cast<T>(address - kPreferredBase + g_base);
@@ -217,10 +238,20 @@ typedef void (*ChangeFn)(void *player, int64_t amount);
 typedef uint64_t (*PlayerUpdateFn)(uint8_t *player, double time);
 typedef void *(*TakeDamageFn)(uint8_t *player, void *result, int64_t damage, uint8_t apply, uint8_t, uint8_t, uint8_t);
 typedef int32_t (*UseEnergyFn)(uint8_t *player, int64_t amount);
+typedef void (*FillInputFn)(uint8_t *input, const void *now, const void *before, const void *bindings, int32_t player);
+typedef bool (*SetMatrixFn)(void *context, void *name, const float *matrix);
 typedef uint8_t *(*NewPickupFn)(void *self, void *world, float x, float y, float, int32_t item, uint8_t upsideDown, int32_t character);
 typedef void (*PushPointerFn)(PointerList *list, uint8_t **where, uint8_t **value);
 typedef void *(*AssignTextureFn)(void *to, const void *from);
 typedef bool (*LineClearFn)(void *object, Vec2 from, Vec2 to);
+typedef uint8_t *(*NewCharselFn)(void *self, void *world, void *quad, int32_t flags, int32_t type); // both destroy the quad
+typedef uint8_t *(*NewMachineFn)(void *self, void *world, void *quad, int32_t flags, int32_t type, uint8_t noNumber, uint8_t);
+typedef bool (*OwnsDlcFn)(void *engine, const GameString *name);
+typedef void *(*FindRoomFn)(int32_t cellX, int32_t cellY, int32_t kind);
+typedef void (*AddToRoomFn)(void *room, void *object, int32_t list);
+typedef uint8_t *(*NewEnemyFn)(void *a, void *b, int32_t type, float x, float y, float, float, float, int32_t, int32_t, int32_t,
+                               int16_t tier, int32_t, uint8_t, void *byValue, uint8_t, int32_t roomKind, uint8_t noSwap);
+typedef void (*WarpInFn)(uint8_t *unit);
 typedef bool (*IsTypingFn)(void *menu);
 typedef bool (*TypeKeyFn)(void *menu, uint8_t device, int32_t key, uint8_t shift);
 typedef void (*AddItemFn)(uint8_t *player, int32_t item, uint8_t);
@@ -248,6 +279,8 @@ static MoveFn g_move;
 static PlayerUpdateFn g_playerUpdate;
 static TakeDamageFn g_takeDamage;
 static UseEnergyFn g_useEnergy;
+static SetMatrixFn g_setMatrix;
+static FillInputFn g_keysToInput, g_padToInput;
 
 static OptionList *MainOptions()       { return At<OptionList *>(kOptions + 0x20); }
 static OptionList *VisibilityOptions() { return At<OptionList *>(kOptions + 0xB0); }
@@ -471,7 +504,7 @@ static const Cheat kCheats[] = {
 
 // Character stats. The game keeps permanent gains a second time, as "bonus": a saved run stores only those.
 // Stats without a bonus come from the items of the run.
-enum StatType { kInt64, kInt32, kSwitch, kNuts, kScrapbits, kItemRerolls }; // the last three are no fields of the player
+enum StatType { kInt64, kInt32, kSwitch, kGravity, kNuts, kScrapbits, kItemRerolls }; // the last three are no fields of the player
 struct Stat {
     const wchar_t *label;
     size_t value, bonus;  // fields of the player; bonus is an int64_t, 0 = none
@@ -484,6 +517,7 @@ struct Stat {
     int64_t maximum = INT32_MAX;
 };
 static const wchar_t kPercent[] = L"%lld%%", kPlusPercent[] = L"%+lld%%", kPlus[] = L"%+lld";
+enum { kGravityInverted = 0x495 /* uint8_t */, kGravityTouched = 0x955, kSetGravity = 0x208 /* vtable */ };
 enum { kCorePoints = 0x8C8, kUsedCorePoints = 0x208 /* int64_t */, kReproSpeedCounter = 0x894 };
 
 static const Stat kStats[] = {
@@ -513,6 +547,7 @@ static const Stat kStats[] = {
     { L"Extra air dashes",         0x664, 0,  1, 1,   0 },
     { L"Wall cling",               0x776, 0,  1, 1,   0, 0, kSwitch, 1, nullptr, 1 },
     { L"Double invulnerability",   0x771, 0,  1, 1,   0, 0, kSwitch, 1, nullptr, 1 },
+    { L"Gravity",                  kGravityInverted, 0, 1, 1, 0, 0, kGravity, 1, nullptr, 1 },
     { L"Repro damage",             0x67C, 0,  1, 1,   0, 0, kInt32, 25, kPlusPercent },
     { L"Repro attack speed", kReproSpeedCounter, 0, 1, 1, 0, 0, kInt32, 30, kPlusPercent },
     // right side
@@ -540,7 +575,7 @@ static_assert(kIdStatButtons + kStatCount * 2 <= kIdStatValues, "widget IDs over
 
 struct StatGroup { const wchar_t *heading; int32_t side, count; };
 static const StatGroup kMoreGroups[] = {
-    { L"Attack", 0, 9 }, { L"Movement and defense", 0, 4 }, { L"Repros", 0, 2 },
+    { L"Attack", 0, 9 }, { L"Movement and defense", 0, 5 }, { L"Repros", 0, 2 },
     { L"Luck and resources", 1, 7 }, { L"Gained with each level", 1, 11 },
 };
 
@@ -573,6 +608,16 @@ static void AddToStat(uint8_t *player, const Stat &stat, int64_t amount) {
     }
     if (stat.type == kItemRerolls) {
         *At<int32_t *>(kRerolls) += (int32_t)amount;
+        return;
+    }
+    if (stat.type == kGravity) {
+        // As a gravity field does: the game's own setter flips the player and plays the sound. It refuses a second
+        // flip while the player still touches a field (+0x955, cleared by the game) and in some states.
+        uint8_t &touched = Field<uint8_t>(player, kGravityTouched);
+        const uint8_t before = touched;
+        touched = 0;
+        (*(void (***)(uint8_t *, uint8_t, uint8_t))player)[kSetGravity / 8](player, amount > 0, 1);
+        touched = before;
         return;
     }
     if (stat.change) At<ChangeFn>(stat.change)(player, amount);
@@ -643,6 +688,7 @@ static void UpdateStatValues(void *menu) {
         int64_t value = GetStat(player, stat);
         wchar_t *text = &Field<wchar_t>(object, 0x2020);
         if (stat.type == kSwitch) wcscpy_s(text, 32, value ? L"On" : L"Off");
+        else if (stat.type == kGravity) wcscpy_s(text, 32, value ? L"Inverted" : L"Normal");
         else swprintf_s(text, 32, stat.format, value * stat.shown / stat.unit);
     }
 }
@@ -711,13 +757,17 @@ static void AddMainWindow(void *menu) {
         const int32_t side = StatSide(i), line = side ? i - kMainLeftCount : i;
         AddStatRow(menu, x[side], stats + (line + 1) * row, row, i, line % 2 == 0);
     }
-    const float more = stats + (kMainLeftCount + 1) * row, spawn = more + row + gap, save = spawn + 2 * row + gap;
+    const float more = stats + (kMainLeftCount + 1) * row, spawn = more + row + gap, save = spawn + 4 * row + gap;
     const Vec2 label = x[0].label;
     AddText(menu, { label.x, more }, { label.y, row }, kClickable, kIdMoreStats, L"More stats", kAlignRight);
-    AddHeading(menu, L"Spawn objects", { left, spawn });
+    AddHeading(menu, L"Spawn", { left, spawn });
     AddText(menu, { label.x, spawn + row }, { label.y, row }, kClickable, kIdSpawnAugs, L"Spawn augs", kAlignRight);
+    AddText(menu, { label.x, spawn + 2 * row }, { label.y, row }, kClickable, kIdSpawnObjects, L"Spawn objects", kAlignRight);
+    AddText(menu, { label.x, spawn + 3 * row }, { label.y, row }, kClickable, kIdSpawnEnemies, L"Spawn enemies", kAlignRight);
     AddHeading(menu, L"Save data", { left, save });
     AddText(menu, { label.x, save + row }, { label.y, row }, kClickable, kIdSaveData, L"Memoria, Shards, Entropy", kAlignRight);
+    AddHeading(menu, L"View", { ColumnLeft(menu, 1) - h * 10 / 1080, save });
+    AddText(menu, { x[1].label.x, save + row }, { x[1].label.y, row }, kClickable, kIdViewport, L"Zoom and flip", kAlignRight);
 }
 
 static void AddMoreStats(void *menu) {
@@ -1151,6 +1201,495 @@ static bool ClickSaveWindow(int32_t id) {
     return done;
 }
 
+// ---------------------------------------------------------------- "Spawn objects" window
+// Objects of the HQ, built the way the level loader builds them: a box in world units (y points up, one tile = 1),
+// then the object's own constructor, which makes its body and sprite from the box. Like in the HQ, the box's bottom
+// edge is the floor the object stands on.
+struct SpawnObject { const wchar_t *label; int32_t type, levelType, category; float width, height; bool portal; };
+static const SpawnObject kSpawnObjects[] = { // types and sizes as in the level loader
+    { L"Nina portal",         0x35, 0x271E, 0x2AC, 3, 2, true },
+    { L"Ace portal",          0x36, 0x272B, 0x2AE, 3, 2, true },
+    { L"Delta portal",        0x37, 0x2754, 0x2AF, 3, 2, true },
+    { L"Dally portal",        0x38, 0x2755, 0x2B0, 3, 2, true },
+    { L"Change Color mirror", 0x47, 0x27A5, 0x13,  1, 1, false },
+};
+enum { kObjectRows = ARRAYSIZE(kSpawnObjects), kDallyPortal = 3 };
+static_assert(kIdObjectRows + kObjectRows <= 0x400, "widget IDs");
+static const float kGround = 0; // bottom of the box above the floor (from the level loader's numbers, not yet seen in game)
+
+static void *g_objectInfo; // text below the list, valid while the window is open
+
+static bool OwnsDlc(const char *dlc) { // the question the level loader asks before it places the Dally portal ("dlc1") in the HQ
+    GameString name = {};
+    strcpy_s(name.local, dlc);
+    name.size = strlen(dlc);
+    name.capacity = 15;
+    void *engine = *At<void **>(kEngine);
+    return engine && (*(OwnsDlcFn **)engine)[0x100 / 8](engine, &name);
+}
+
+struct Box { float left, bottom, right, top; };
+
+static bool ObjectBox(uint8_t *object, Box &box) { // machines keep a copy of the box they were made from
+    if (!object || Field<int32_t>(object, 0x4C) != 0x100) return false;
+    const Vec2 *corner = Field<Vec2 *>(object, 0x1B8), *end = Field<Vec2 *>(object, 0x1C0);
+    if (!corner || end - corner < 2 || end - corner > 16) return false;
+    box = { corner->x, corner->y, corner->x, corner->y };
+    for (; corner != end; ++corner) {
+        box.left = min(box.left, corner->x), box.right = max(box.right, corner->x);
+        box.bottom = min(box.bottom, corner->y), box.top = max(box.top, corner->y);
+    }
+    return true;
+}
+
+// The first floor below a point, to 1/256 of a tile. False if there is none within 12 tiles.
+static bool FloorBelow(uint8_t *player, Vec2 from, float &floor) {
+    float clear = 0, blocked = 12;
+    if (LineClear(player, from, { from.x, from.y - blocked })) return false;
+    while (blocked - clear > 1.0f / 256) {
+        const float middle = (clear + blocked) / 2;
+        (LineClear(player, from, { from.x, from.y - middle }) ? clear : blocked) = middle;
+    }
+    floor = from.y - blocked;
+    if (fabsf(floor - roundf(floor)) < 0.1f) floor = roundf(floor); // floors are on whole tiles
+    return true;
+}
+
+// A few steps in front of the player, then farther away, and only if nothing fits in front, behind: the first place
+// with a floor, no wall in between, room for the whole box and, if spaced, a tile's gap to other objects (as in the HQ).
+enum { kPlacesPerSide = 24 };
+static bool FindPlace(uint8_t *player, float width, float height, float distanceAhead, bool spaced, Box &box, bool &behind,
+                      const Box *avoid = nullptr, int32_t avoidCount = 0) { // avoid: boxes to keep a tile away from
+    const Vec2 center = ObjectPosition(player);
+    // Facing: the game sets +0x1B0 to 0 for left and to pi for right; the drawing mirrors the sprite when it is 0.
+    const float ahead = Field<float>(player, 0x1B0) == 0 ? -1.0f : 1.0f;
+    const PointerList &objects = *At<PointerList *>(kObjects);
+    for (int32_t i = 0; i < 2 * kPlacesPerSide; ++i) {
+        behind = i >= kPlacesPerSide;
+        const float side = behind ? -ahead : ahead, distance = distanceAhead + width / 2 + i % kPlacesPerSide; // center to center
+        const float left = roundf(center.x + side * distance - width / 2), x = left + width / 2;
+        float floor;
+        if (!LineClear(player, center, { x, center.y }) || !FloorBelow(player, { x, center.y }, floor)) continue;
+        box = { left, floor + kGround, left + width, floor + kGround + height };
+        bool free = LineClear(player, { x, floor + 0.5f }, { x, box.top });
+        const float heights[2] = { floor + 0.5f, box.top - 0.25f };
+        for (const float y : heights)
+            free = free && LineClear(player, { x, y }, { box.left + 0.05f, y }) && LineClear(player, { x, y }, { box.right - 0.05f, y });
+        for (uint8_t **o = objects.begin; o != objects.end && free && spaced; ++o) {
+            Box other;
+            free = !ObjectBox(*o, other) || box.right + 1 <= other.left || other.right + 1 <= box.left ||
+                   box.top <= other.bottom || other.top <= box.bottom;
+        }
+        for (int32_t k = 0; k < avoidCount && free; ++k)
+            free = box.right + 1 <= avoid[k].left || avoid[k].right + 1 <= box.left || box.top <= avoid[k].bottom || avoid[k].top <= box.bottom;
+        if (free) return true;
+    }
+    return false;
+}
+
+static bool SpawnLevelObject(const SpawnObject &object, bool &behind) {
+    uint8_t *player = LivingCheatPlayer();
+    void *world = *At<void **>(kWorld);
+    Box box;
+    if (!player || !world || !FindPlace(player, object.width, object.height, 2, true, box, behind)) return false;
+    // The game draws only the objects in list 1 of the rooms on screen, and updates portals from list 5. Like the
+    // game's own machines spawned during a level, the object belongs to the room around the middle of its box.
+    const float middleX = (box.left + box.right) / 2, middleY = (box.bottom + box.top) / 2;
+    void *room = At<FindRoomFn>(kFindRoom)((int32_t)floorf(middleX / 30), (int32_t)floorf(middleY / 24), 0);
+    if (!room) return false;
+    alignas(16) uint8_t quad[0x98] = {}; // the level loader's box, destroyed by the constructor
+    Vec2 *corners = static_cast<Vec2 *>(At<NewFn>(kNew)(4 * sizeof(Vec2)));
+    corners[0] = { box.left, box.top }, corners[1] = { box.left, box.bottom };
+    corners[2] = { box.right, box.bottom }, corners[3] = { box.right, box.top };
+    Field<Vec2 *>(quad, 0x08) = corners;
+    Field<Vec2 *>(quad, 0x10) = Field<Vec2 *>(quad, 0x18) = corners + 4;
+    Field<int32_t>(quad, 0x20) = object.levelType;
+    Field<int32_t>(quad, 0x24) = object.category;
+    Field<uint8_t>(quad, 0x28) = 1; // solid: the machine gets a body
+    Field<float>(quad, 0x80) = 9999;
+    uint8_t *made = object.portal
+        ? At<NewCharselFn>(kNewCharsel)(At<NewFn>(kNew)(0x440), world, quad, 0, object.type)
+        : At<NewMachineFn>(kNewMachine)(At<NewFn>(kNew)(0x390), world, quad, 0, object.type, 0, 0);
+    At<AddToRoomFn>(kAddToRoom)(room, made, 1);
+    if (object.portal) At<AddToRoomFn>(kAddToRoom)(room, made, 5); // as the level builder does
+    PointerList *objects = At<PointerList *>(kObjects); // the game updates and draws them from this list
+    if (objects->end == objects->capacity) At<PushPointerFn>(kPushPointer)(objects, objects->end, &made);
+    else *objects->end++ = made;
+    return true;
+}
+
+static void AddObjects(void *menu) {
+    const float w = (float)Field<uint32_t>(menu, 0x94), h = (float)Field<uint32_t>(menu, 0x90);
+    const float u = h / 1080, row = h * 0.03f, top = h * 0.18f + row, x = w / 2 - 330 * u;
+    if (wchar_t *title = WidgetText(FindClass(menu, kTitleClass))) wcscpy_s(title, 32, L"Spawn objects");
+    for (int32_t i = 0; i < kObjectRows; ++i) {
+        const float y = top + i * row;
+        if (i % 2 == 0) AddPanel(menu, { x, y }, { 660 * u, row });
+        AddText(menu, { x, y }, { 660 * u, row }, kClickable, kIdObjectRows + i, kSpawnObjects[i].label, kAlignCenter);
+    }
+    const float below = top + (kObjectRows + 1) * row;
+    g_objectInfo = AddText(menu, { w / 2 - 670 * u, below }, { 1340 * u, row }, kPanel, 0, L" ", kAlignCenter);
+    AddText(menu, { w / 2 - 670 * u, below + 2 * row }, { 1340 * u, row }, kPanel, 0,
+            L"Objects appear on the floor a few steps in front of you.", kAlignCenter);
+}
+
+static bool ClickObjectWindow(int32_t id) {
+    const int32_t i = id - kIdObjectRows;
+    if (i < 0 || i >= kObjectRows) return true;
+    wchar_t *info = WidgetText(g_objectInfo);
+    bool done = false;
+    if (i == kDallyPortal && !OwnsDlc("dlc1")) {
+        if (info) wcscpy_s(info, 128, L"The Dally portal needs the DLC with Dally.");
+    } else if (bool behind = false; (done = SpawnLevelObject(kSpawnObjects[i], behind)) != false) {
+        if (info) swprintf_s(info, 128, behind ? L"Spawned behind you (no room in front): %ls" : L"Spawned: %ls", kSpawnObjects[i].label);
+    } else if (info) wcscpy_s(info, 128, LivingCheatPlayer() ? L"No room for it here." : L"Only while you are alive.");
+    return done;
+}
+
+// ---------------------------------------------------------------- "Spawn enemies" window
+// Tabs by level, one row of Datalore icons, the tier below. Enemies are made by the game's own spawner, the function
+// that also places a level's enemies and the waves of challenge rooms; it puts the enemy into its room itself.
+enum { kEnemyColumns = 13, kEnemyTabCount = ARRAYSIZE(kEnemyTabs), kTierCount = 3 };
+static_assert(kIdEnemyTabs + kEnemyTabCount <= kIdEnemyTiles && kIdEnemyTiles + kEnemyColumns <= kIdEnemyTiers &&
+              kIdEnemyTiers + kTierCount <= 0x430, "widget IDs");
+static const wchar_t *const kTierNames[kTierCount] = { L"Alpha", L"Beta", L"Gamma" }; // the spawner's tier 0, 1, 2
+
+static int32_t g_enemyTab, g_enemyTile, g_enemyTier; // last used
+static int32_t g_enemiesSpawned;                     // since the cheat window was opened
+static Box g_enemyBoxes[64];                         // where they were put since then: the world stands still meanwhile
+static wchar_t g_enemyStatus[160];                   // result of the last click, until the selection moves
+static struct EnemyWidgets {                         // valid while the window is open
+    void *heading, *tabColor[kEnemyTabCount], *tabs[kEnemyTabCount], *tiles[kEnemyColumns], *icons[kEnemyColumns], *wideIcons[kEnemyColumns];
+    void *tierColor[kTierCount], *tiers[kTierCount], *name, *count, *status;
+} g_enemies;
+
+enum SpawnResult { kSpawnDone, kSpawnDead, kSpawnNoRoom, kSpawnRefused };
+
+// On the floor a few steps in front of the player. The box is only for finding room; the spawner refuses a place
+// outside every room.
+static SpawnResult SpawnEnemyNear(const SpawnEnemy &enemy, int32_t tier, bool &behind) {
+    uint8_t *player = LivingCheatPlayer();
+    if (!player) return kSpawnDead;
+    Box box;
+    const int32_t placed = min(g_enemiesSpawned, (int32_t)ARRAYSIZE(g_enemyBoxes));
+    // Apart from the enemies spawned before, as long as there is room; then where they stand.
+    if (!FindPlace(player, enemy.size, enemy.size, 3, false, box, behind, g_enemyBoxes, placed) &&
+        !FindPlace(player, enemy.size, enemy.size, 3, false, box, behind)) return kSpawnNoRoom;
+    uint8_t &minibossMade = *At<uint8_t *>(kMinibossMade);
+    const uint8_t before = minibossMade;
+    minibossMade = 0;                     // only one Giant Rolly or "???" per level, and only for the level builder
+    alignas(16) uint64_t byValue[2] = {}; // an empty shared_ptr passed by value: the spawner destroys it
+    // The last 1: no random swap of the type in the mode that does that, as for the waves of challenge rooms.
+    // As the level loader (0x1405CE050) passes a one-tile marker standing on the floor: most types get the bottom of
+    // the marker, Lethal Tempo and Megavoid its middle (Megavoid also half a tile to the left).
+    const bool middle = enemy.type == 0xD7 || enemy.type == 0x7E;
+    const float x = (box.left + box.right) / 2 - (enemy.type == 0x7E ? 0.5f : 0), y = box.bottom + (middle ? 0.5f : 0);
+    uint8_t *unit = At<NewEnemyFn>(kNewEnemy)(At<void *>(kSpawnerA), At<void *>(kSpawnerB), enemy.type, x, y, 0, 0, 0, 0, 0, 0,
+                                             (int16_t)tier, 0, 0, byValue, 0, 0, 1);
+    minibossMade = before;
+    if (!unit) return kSpawnRefused;
+    if (Field<void *>(unit, 0x188)) At<WarpInFn>(kWarpIn)(unit); // needs the body
+    g_enemyBoxes[g_enemiesSpawned % ARRAYSIZE(g_enemyBoxes)] = box;
+    return kSpawnDone;
+}
+
+static void ShowEnemyTab() {
+    static const uint64_t nothing[2] = {}; // the game does not draw a widget without an image
+    const EnemyTab &tab = kEnemyTabs[g_enemyTab];
+    const void *normal = At<void *>(kRowColor), *selected = At<void *>(kSelectedColor);
+    if (wchar_t *text = WidgetText(g_enemies.heading)) wcscpy_s(text, 32, tab.heading);
+    for (int32_t i = 0; i < kEnemyTabCount; ++i) {
+        const void *color = i == g_enemyTab ? normal : nothing;
+        SetImage(g_enemies.tabColor[i], color, color);
+    }
+    for (int32_t i = 0; i < kEnemyColumns; ++i) {
+        const bool used = i < tab.count;
+        const uintptr_t other = used ? tab.enemies[i].icon : 0;
+        const void *icon = used && !other ? At<uint8_t *>(kEnemyIcons) + tab.enemies[i].datalore * 16 : (const void *)nothing;
+        const void *wide = other ? At<void *>(other) : (const void *)nothing;
+        SetImage(g_enemies.tiles[i], used ? selected : nothing, used ? normal : nothing);
+        SetImage(g_enemies.icons[i], icon, icon);
+        SetImage(g_enemies.wideIcons[i], wide, wide);
+        Selectable(g_enemies.tiles[i]) = used;
+    }
+    for (int32_t i = 0; i < kTierCount; ++i) {
+        const void *color = i == g_enemyTier ? normal : nothing;
+        SetImage(g_enemies.tierColor[i], color, color);
+    }
+}
+
+static void ShowEnemyInfo(void *menu) {
+    wchar_t *name = WidgetText(g_enemies.name), *count = WidgetText(g_enemies.count), *status = WidgetText(g_enemies.status);
+    if (!name || !count || !status) return;
+    *name = *count = 0;
+    if (g_enemiesSpawned) swprintf_s(count, 32, L"Spawned: %d", g_enemiesSpawned);
+    const int32_t id = SelectedId(menu), tile = id - kIdEnemyTiles;
+    const EnemyTab &tab = kEnemyTabs[g_enemyTab];
+    if (tile >= 0 && tile < tab.count) swprintf_s(name, 64, L"%ls (%ls)", tab.enemies[tile].name, kTierNames[g_enemyTier]);
+    if (*g_enemyStatus) wcscpy_s(status, 160, g_enemyStatus);
+    else if (id >= kIdEnemyTabs && id < kIdEnemyTabs + kEnemyTabCount) wcscpy_s(status, 160, L"Left/right: other levels. Down: choose an enemy.");
+    else if (id >= kIdEnemyTiers && id < kIdEnemyTiers + kTierCount) wcscpy_s(status, 160, L"Choose the tier for the enemies you spawn.");
+    else *status = 0;
+}
+
+static void AddEnemies(void *menu) {
+    const float w = (float)Field<uint32_t>(menu, 0x94), h = (float)Field<uint32_t>(menu, 0x90);
+    const float u = h / 1080, left = w / 2 - 670 * u, top = h * 0.18f, row = h * 0.03f;
+    const float pitch = 103 * u, grid = w / 2 - pitch * kEnemyColumns / 2, tiles = top + 90 * u, info = tiles + pitch + 14 * u;
+    const float tiers = info + 2 * row + 24 * u, notes = tiers + row + 30 * u;
+    const void *normal = At<void *>(kRowColor), *selected = At<void *>(kSelectedColor);
+    if (wchar_t *title = WidgetText(FindClass(menu, kTitleClass))) wcscpy_s(title, 32, L"Spawn enemies");
+    g_enemies = {};
+    g_enemies.heading = FindClass(menu, kHeadingClass);
+    // The game breaks a text with a space at about 70 % of its width, so a two-word tab gets more room.
+    int32_t twoWords = 0;
+    for (const EnemyTab &t : kEnemyTabs) twoWords += wcschr(t.tab, L' ') != nullptr;
+    const float wide = 220 * u, narrow = (1340 * u - twoWords * wide) / (kEnemyTabCount - twoWords);
+    float x = left;
+    for (int32_t i = 0; i < kEnemyTabCount; ++i) {
+        const float tab = wcschr(kEnemyTabs[i].tab, L' ') ? wide : narrow;
+        const Vec2 position = { x, top + 42 * u }, size = { tab - 2 * u, row };
+        x += tab;
+        g_enemies.tabColor[i] = AddImage(menu, position, size, 1, kPanel, 0, normal, normal);
+        g_enemies.tabs[i] = AddText(menu, position, size, kClickable, kIdEnemyTabs + i, kEnemyTabs[i].tab, kAlignCenter);
+    }
+    for (int32_t i = 0; i < kEnemyColumns; ++i) { // as on the aug page: a colored tile and an unfiltered image (3) on it
+        const Vec2 tile = { grid + i * pitch, tiles };
+        g_enemies.tiles[i] = AddImage(menu, tile, { 100 * u, 100 * u }, 1, kClickable, kIdEnemyTiles + i, selected, normal);
+        g_enemies.icons[i] = AddImage(menu, { tile.x + 5 * u, tile.y + 5 * u }, { 90 * u, 90 * u }, 3, kPanel, 0, normal, normal);
+        const float portrait = 90 * u * 170 / 312; // a dialogue portrait, 312 x 170 pixels
+        g_enemies.wideIcons[i] = AddImage(menu, { tile.x + 5 * u, tile.y + 50 * u - portrait / 2 }, { 90 * u, portrait }, 3, kPanel, 0,
+                                          normal, normal);
+    }
+    g_enemies.name = AddText(menu, { left, info }, { 1000 * u, row }, kPanel, 0, L" ", kAlignLeft);
+    g_enemies.count = AddText(menu, { left + 1000 * u, info }, { 340 * u, row }, kPanel, 0, L" ", kAlignRight);
+    g_enemies.status = AddText(menu, { left, info + row }, { 1340 * u, row }, kPanel, 0, L" ", kAlignLeft);
+    AddText(menu, { w / 2 - 540 * u, tiers }, { 220 * u, row }, kPanel, 0, L"Tier", kAlignRight);
+    for (int32_t i = 0; i < kTierCount; ++i) {
+        const Vec2 position = { w / 2 - 300 * u + i * 210 * u, tiers }, size = { 200 * u, row };
+        g_enemies.tierColor[i] = AddImage(menu, position, size, 1, kPanel, 0, normal, normal);
+        g_enemies.tiers[i] = AddText(menu, position, size, kClickable, kIdEnemyTiers + i, kTierNames[i], kAlignCenter);
+    }
+    AddText(menu, { left, notes }, { 1340 * u, row }, kPanel, 0,
+            L"Enemies appear on the floor a few steps in front of you.", kAlignCenter);
+    AddText(menu, { left, notes + row }, { 1340 * u, row }, kPanel, 0,
+            L"Bosses are made outside their arenas, so they may not move or fight.", kAlignCenter);
+    ShowEnemyTab();
+}
+
+static void ShowNextEnemyTab(bool right) {
+    g_enemyTab = (g_enemyTab + (right ? 1 : kEnemyTabCount - 1)) % kEnemyTabCount;
+    g_enemyTile = 0;
+    ShowEnemyTab();
+}
+
+static bool IsIn(int32_t id, int32_t first, int32_t count) { return id >= first && id < first + count; }
+
+static void SwitchEnemyTab(void *menu, bool right) { // with LB/RB, from anywhere in the window
+    const int32_t id = SelectedId(menu);
+    ShowNextEnemyTab(right);
+    *g_enemyStatus = 0;
+    if (IsIn(id, kIdEnemyTiles, kEnemyColumns)) Select(menu, g_enemies.tiles[0]);
+    else if (IsIn(id, kIdEnemyTabs, kEnemyTabCount)) Select(menu, g_enemies.tabs[g_enemyTab]);
+    ShowEnemyInfo(menu);
+    PlayMenuSound(At<MoveSoundFn>(kMoveSound)(menu));
+}
+
+static void SwitchTier(void *menu, bool up) { // with LT/RT, from anywhere in the window
+    g_enemyTier = (g_enemyTier + (up ? 1 : kTierCount - 1)) % kTierCount;
+    ShowEnemyTab();
+    if (IsIn(SelectedId(menu), kIdEnemyTiers, kTierCount)) Select(menu, g_enemies.tiers[g_enemyTier]);
+    ShowEnemyInfo(menu);
+    PlayMenuSound(At<MoveSoundFn>(kMoveSound)(menu));
+}
+
+// From top to bottom: levels, enemies, tiers, BACK, and from there on to the levels again.
+static bool MoveInEnemyWindow(void *menu, uint32_t direction) {
+    if (InputBlocked(menu)) return false;
+    const int32_t id = SelectedId(menu), last = kEnemyTabs[g_enemyTab].count - 1;
+    if (g_enemyTile > last) g_enemyTile = last;
+    void *target = nullptr;
+    if (IsIn(id, kIdEnemyTiles, last + 1)) {
+        const int32_t tile = id - kIdEnemyTiles;
+        if (direction == kLeft) target = g_enemies.tiles[g_enemyTile = tile > 0 ? tile - 1 : last];
+        else if (direction == kRight) target = g_enemies.tiles[g_enemyTile = tile < last ? tile + 1 : 0];
+        else target = direction == kUp ? g_enemies.tabs[g_enemyTab] : g_enemies.tiers[g_enemyTier];
+    } else if (IsIn(id, kIdEnemyTabs, kEnemyTabCount)) {
+        if (direction <= kRight) {
+            ShowNextEnemyTab(direction == kRight);
+            target = g_enemies.tabs[g_enemyTab];
+        } else target = direction == kUp ? FindBackButton(menu) : g_enemies.tiles[g_enemyTile];
+    } else if (IsIn(id, kIdEnemyTiers, kTierCount)) {
+        const int32_t tier = id - kIdEnemyTiers;
+        if (direction <= kRight) target = g_enemies.tiers[(tier + (direction == kRight ? 1 : kTierCount - 1)) % kTierCount];
+        else target = direction == kUp ? g_enemies.tiles[g_enemyTile] : FindBackButton(menu);
+    } else if (direction == kUp) target = g_enemies.tiers[g_enemyTier];
+    else if (direction == kDown) target = g_enemies.tabs[g_enemyTab];
+    if (!target) return false;
+    *g_enemyStatus = 0;
+    Select(menu, target);
+    ShowEnemyInfo(menu);
+    return true;
+}
+
+static bool ClickEnemyWindow(void *menu, int32_t id) {
+    const EnemyTab &tab = kEnemyTabs[g_enemyTab];
+    bool done = true;
+    if (IsIn(id, kIdEnemyTiles, tab.count)) {
+        const SpawnEnemy &enemy = tab.enemies[g_enemyTile = id - kIdEnemyTiles];
+        const wchar_t *tier = kTierNames[g_enemyTier];
+        bool behind = false;
+        const bool missingDlc = enemy.dlc && !OwnsDlc(enemy.dlc);
+        const SpawnResult result = missingDlc ? kSpawnRefused : SpawnEnemyNear(enemy, g_enemyTier, behind);
+        done = result == kSpawnDone;
+        g_enemiesSpawned += done;
+        if (missingDlc) swprintf_s(g_enemyStatus, L"%ls belongs to a DLC you don't have.", enemy.name);
+        else if (done) swprintf_s(g_enemyStatus, behind ? L"Spawned behind you (no room in front): %ls (%ls)" : L"Spawned: %ls (%ls)", enemy.name, tier);
+        else wcscpy_s(g_enemyStatus, result == kSpawnDead ? L"Only while you are alive." : result == kSpawnNoRoom
+                                     ? L"No room for it here." : L"The game refused to spawn it here.");
+    } else if (IsIn(id, kIdEnemyTabs, kEnemyTabCount)) {
+        g_enemyTab = id - kIdEnemyTabs;
+        ShowEnemyTab();
+        Select(menu, g_enemies.tiles[g_enemyTile = 0]);
+        *g_enemyStatus = 0;
+    } else if (IsIn(id, kIdEnemyTiers, kTierCount)) {
+        g_enemyTier = id - kIdEnemyTiers;
+        ShowEnemyTab();
+        *g_enemyStatus = 0;
+    }
+    ShowEnemyInfo(menu);
+    return done;
+}
+
+// ---------------------------------------------------------------- "Viewport" window
+// Zoom and mirror the game world. The game builds its camera's projection each frame and hands it to the shaders
+// through SetMatrix; SetMatrixHook passes a changed copy instead, so the game's own matrix and everything that
+// uses it for calculations stay as they are. The HUD and menus are drawn with matrices of their own.
+static const int32_t kZoomLevels[] = { 50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 }; // percent
+enum { kZoomLevelCount = ARRAYSIZE(kZoomLevels), kNormalZoom = 5, kViewRows = 3 };
+static_assert(kIdViewRows + kViewRows * 3 <= 0x440, "widget IDs");
+static int32_t g_zoom = kNormalZoom;  // index into kZoomLevels; for the whole session, not saved
+static bool g_flip[2];                // horizontally, vertically
+static void *g_viewValues[kViewRows]; // texts, valid while the window is open
+static const wchar_t *const kViewLabels[kViewRows] = { L"Zoom", L"Flip horizontally", L"Flip vertically" };
+
+static bool ViewChanged() { return g_zoom != kNormalZoom || g_flip[0] || g_flip[1]; }
+
+static bool SetMatrixHook(void *context, void *name, const float *matrix) {
+    if (matrix != At<const float *>(kProjection) || !g_enabled || !ViewChanged() || CheatsBlocked())
+        return g_setMatrix(context, name, matrix);
+    float changed[16];
+    memcpy(changed, matrix, sizeof changed);
+    const float zoom = kZoomLevels[g_zoom] / 100.0f;
+    changed[0] *= g_flip[0] ? -zoom : zoom; // x and y of the picture; the game's shaders draw both sides of everything
+    changed[5] *= g_flip[1] ? -zoom : zoom;
+    return g_setMatrix(context, name, changed);
+}
+
+// With a flipped picture the character's directions follow the screen: the game's input struct of a local player
+// gets left/right and/or up/down swapped right after the game fills it from the keyboard or controller. Menus read
+// the devices through other functions and stay as they are.
+enum { kInputOfPlayer = 0x1D10 };
+static void FlipDirections(uint8_t *in) {
+    if (!g_enabled || (!g_flip[0] && !g_flip[1]) || CheatsBlocked()) return;
+    const PointerList &players = *At<PointerList *>(kPlayers);
+    bool local = false;
+    for (uint8_t **p = players.begin; p != players.end; ++p)
+        local = local || (*p && *p + kInputOfPlayer == in && Field<uint8_t>(*p, 0xFC2));
+    if (!local) return;
+    // [0]/[1] left now/before, [2]/[3] right, [6]/[4] up, [8]/[5] down, [7]/[9] up/down with the stick's other
+    // thresholds, [10..13] the diagonals; floats +0x60/+0x64 the right stick (x, y up).
+    if (g_flip[0]) {
+        std::swap(in[0], in[2]), std::swap(in[1], in[3]);
+        Field<float>(in, 0x60) = -Field<float>(in, 0x60);
+    }
+    if (g_flip[1]) {
+        std::swap(in[6], in[8]), std::swap(in[4], in[5]), std::swap(in[7], in[9]);
+        Field<float>(in, 0x64) = -Field<float>(in, 0x64);
+    }
+    in[10] = in[0] && in[8], in[11] = in[2] && in[8], in[12] = in[0] && in[6], in[13] = in[2] && in[6];
+}
+
+static void KeysToInputHook(uint8_t *in, const void *now, const void *before, const void *bindings, int32_t player) {
+    g_keysToInput(in, now, before, bindings, player);
+    FlipDirections(in);
+}
+
+static void PadToInputHook(uint8_t *in, const void *now, const void *before, const void *bindings, int32_t player) {
+    g_padToInput(in, now, before, bindings, player);
+    FlipDirections(in);
+}
+
+static void ShowViewValues() {
+    for (int32_t i = 0; i < kViewRows; ++i)
+        if (wchar_t *text = WidgetText(g_viewValues[i])) {
+            if (i == 0) swprintf_s(text, 32, L"%d%%", kZoomLevels[g_zoom]);
+            else wcscpy_s(text, 32, g_flip[i - 1] ? L"On" : L"Off");
+        }
+}
+
+static void AddViewport(void *menu) {
+    const float w = (float)Field<uint32_t>(menu, 0x94), h = (float)Field<uint32_t>(menu, 0x90);
+    const float u = h / 1080, left = w / 2 - 670 * u, row = h * 0.03f, top = h * 0.18f + 2 * row, height = 52 * u;
+    const void *normal = At<void *>(kFieldImage), *selected = At<void *>(kFieldSelected);
+    if (!*(void *const *)normal || !*(void *const *)selected) normal = At<void *>(kRowColor), selected = At<void *>(kSelectedColor);
+    if (wchar_t *title = WidgetText(FindClass(menu, kTitleClass))) wcscpy_s(title, 32, L"Viewport");
+    for (int32_t i = 0; i < kViewRows; ++i) {
+        const float y = top + i * 70 * u;
+        const int32_t id = kIdViewRows + i * 3;
+        AddText(menu, { left, y }, { 460 * u, height }, kPanel, 0, kViewLabels[i], kAlignRight);
+        AddText(menu, { left + 480 * u, y }, { 110 * u, height }, kClickable, id, L"-", kAlignCenter);
+        AddImage(menu, { left + 600 * u, y }, { 220 * u, height }, 1, kClickable, id + 1, selected, normal);
+        g_viewValues[i] = AddText(menu, { left + 600 * u, y }, { 220 * u, height }, kPanel, 0, L"", kAlignCenter);
+        AddText(menu, { left + 830 * u, y }, { 110 * u, height }, kClickable, id + 2, L"+", kAlignCenter);
+    }
+    static const wchar_t *const notes[] = {
+        L"Press OK on a value to switch it, or to reset the zoom.",
+        L"With a flip, your character's directions follow the screen.",
+        L"Zooming out can show the edges of a room, where nothing is drawn.",
+        L"These settings last until you quit the game.",
+    };
+    const float below = top + (kViewRows * 70 + 30) * u;
+    for (int32_t i = 0; i < (int32_t)ARRAYSIZE(notes); ++i)
+        AddText(menu, { left, below + i * 1.1f * row }, { 1340 * u, row }, kPanel, 0, notes[i], kAlignCenter);
+    ShowViewValues();
+}
+
+static bool ClickViewWindow(int32_t id) { // false: nothing changed
+    const int32_t place = id - kIdViewRows, row = place / 3, column = place % 3;
+    if (place < 0 || place >= kViewRows * 3) return true;
+    bool done;
+    if (row == 0) {
+        const int32_t zoom = column == 1 ? kNormalZoom : column == 0 ? max(g_zoom - 1, 0) : min(g_zoom + 1, kZoomLevelCount - 1);
+        done = zoom != g_zoom;
+        g_zoom = zoom;
+    } else {
+        bool &flip = g_flip[row - 1];
+        const bool on = column == 1 ? !flip : column == 2;
+        done = on != flip;
+        flip = on;
+    }
+    ShowViewValues();
+    return done;
+}
+
+static bool MoveInViewWindow(void *menu, uint32_t direction) { // as in the "Save data" window
+    if (InputBlocked(menu)) return false;
+    static int32_t column = 1;
+    const int32_t place = SelectedId(menu) - kIdViewRows;
+    const bool inRows = place >= 0 && place < kViewRows * 3;
+    int32_t row = inRows ? place / 3 : direction == kUp ? kViewRows : -1;
+    if (inRows) column = place % 3;
+    if (direction <= kRight) {
+        if (!inRows) return false;
+        column = (column + (direction == kRight ? 1 : 2)) % 3;
+    } else row += direction == kUp ? -1 : 1;
+    void *target = row >= 0 && row < kViewRows ? FindClickable(menu, kIdViewRows + row * 3 + column) : FindBackButton(menu);
+    if (!target) return false;
+    Select(menu, target);
+    return true;
+}
+
 // ---------------------------------------------------------------- moving, opening and closing
 // The game only moves up and down on this page and ignores columns. Up/down: stay in the column by hiding the
 // others for a moment. Left/right: go to the nearest button of the next column, among the cheats or among the stats.
@@ -1158,11 +1697,20 @@ static bool MoveHook(void *menu, uint32_t direction) {
     if (!CheatWindowOpen(menu)) return g_move(menu, direction);
     if (g_cheatWindow == kAugWindow) return MoveInAugWindow(menu, direction);
     if (g_cheatWindow == kSaveWindow) return MoveInSaveWindow(menu, direction);
+    if (g_cheatWindow == kEnemyWindow) return MoveInEnemyWindow(menu, direction);
+    if (g_cheatWindow == kViewWindow) return MoveInViewWindow(menu, direction);
     PointerList &widgets = Field<PointerList>(menu, 0);
     void *selected = Field<void *>(menu, 0x228);
     const int32_t column = StatColumn(selected), side = CheatSide(selected);
     if (column >= 0) g_statColumn = column;
     if (side >= 0 && g_statColumn / 2 != side) g_statColumn = side * 2 + 1;
+    if (direction <= kRight && g_cheatWindow == kMainWindow && !InputBlocked(menu)) { // the two buttons at the bottom
+        const int32_t id = SelectedId(menu), other = id == kIdSaveData ? kIdViewport : id == kIdViewport ? kIdSaveData : 0;
+        if (void *button = other ? FindClickable(menu, other) : nullptr) {
+            Select(menu, button);
+            return true;
+        }
+    }
     if (direction <= kRight) {
         if ((column < 0 && side < 0) || InputBlocked(menu)) return false;
         const int32_t target = side >= 0 ? 1 - side : (column + (direction == kRight ? 1 : 3)) % 4;
@@ -1208,6 +1756,8 @@ static void ShowMainWindow(void *menu) {
 struct SubWindow { int32_t id; decltype(g_cheatWindow) window; decltype(g_texts) texts; };
 static const SubWindow kSubWindows[] = { // the button in the main window and what it opens
     { kIdMoreStats, kMoreWindow, kMoreTexts }, { kIdSpawnAugs, kAugWindow, kAugTexts }, { kIdSaveData, kSaveWindow, kSaveTexts },
+    { kIdSpawnObjects, kObjectWindow, kObjectTexts }, { kIdSpawnEnemies, kEnemyWindow, kEnemyTexts },
+    { kIdViewport, kViewWindow, kViewTexts },
 };
 
 static void ShowSubWindow(void *menu, const SubWindow &sub) {
@@ -1217,6 +1767,15 @@ static void ShowSubWindow(void *menu, const SubWindow &sub) {
         ShowAugInfo(menu);
     } else if (sub.window == kSaveWindow) {
         if (void *first = FindClickable(menu, kIdSaveRows + 1)) Select(menu, first);
+    } else if (sub.window == kObjectWindow) {
+        if (void *first = FindClickable(menu, kIdObjectRows)) Select(menu, first);
+    } else if (sub.window == kViewWindow) {
+        if (void *first = FindClickable(menu, kIdViewRows + 1)) Select(menu, first);
+    } else if (sub.window == kEnemyWindow) {
+        if (g_enemyTile >= kEnemyTabs[g_enemyTab].count) g_enemyTile = 0;
+        *g_enemyStatus = 0;
+        Select(menu, g_enemies.tiles[g_enemyTile]);
+        ShowEnemyInfo(menu);
     }
 }
 
@@ -1231,7 +1790,7 @@ static void CloseSubWindow(void *menu) {
 static void OpenCheatWindow(void *menu, uint8_t *player) { // the same steps as opening the pause menu
     if (!FindOption(kIdCheatMenu)) return;
     g_cheatPlayer = Field<int32_t>(player, 0x80);
-    g_spawned = 0;
+    g_spawned = g_enemiesSpawned = 0; // also forgets where enemies were put: they may have moved
     At<SetMenuPlayerFn>(kSetMenuPlayer)(menu, g_cheatPlayer);
     At<LoadMenuDataFn>(kLoadMenuData)(menu, At<void *>(kPlayers));
     ShowMainWindow(menu);
@@ -1278,6 +1837,18 @@ static void ClickCheatWindow(void *menu, void *widget) {
     }
     if (g_cheatWindow == kSaveWindow) {
         if (!ClickSaveWindow(id)) SetClickSound(menu, kSoundDenied);
+        return;
+    }
+    if (g_cheatWindow == kObjectWindow) {
+        if (!ClickObjectWindow(id)) SetClickSound(menu, kSoundDenied);
+        return;
+    }
+    if (g_cheatWindow == kEnemyWindow) {
+        if (!ClickEnemyWindow(menu, id)) SetClickSound(menu, kSoundDenied);
+        return;
+    }
+    if (g_cheatWindow == kViewWindow) {
+        if (!ClickViewWindow(id)) SetClickSound(menu, kSoundDenied);
         return;
     }
     for (const SubWindow &sub : kSubWindows)
@@ -1380,10 +1951,13 @@ static bool CheatWindowInput(void *menu) {
         return true;
     }
     static const int32_t tabButtons[] = { kButtonLB, kButtonLT, kButtonRB, kButtonRT };
-    if (g_cheatWindow == kAugWindow)
+    if (g_cheatWindow == kAugWindow || g_cheatWindow == kEnemyWindow)
         for (const int32_t code : tabButtons)
             if (code != accept && code != back && button(code)) {
-                SwitchAugTab(menu, code == kButtonRB || code == kButtonRT);
+                const bool right = code == kButtonRB || code == kButtonRT;
+                if (g_cheatWindow == kAugWindow) SwitchAugTab(menu, right);
+                else if (code == kButtonLB || code == kButtonRB) SwitchEnemyTab(menu, right); // triggers: tier
+                else SwitchTier(menu, right);
                 return true;
             }
     return false;
@@ -1432,6 +2006,9 @@ static void RefreshValuesHook(void *menu) {
     // Called once while one of our pages is built, after its last row.
     if (g_texts == kAugTexts) AddAugs(menu);
     if (g_texts == kSaveTexts) AddSaveValues(menu);
+    if (g_texts == kObjectTexts) AddObjects(menu);
+    if (g_texts == kEnemyTexts) AddEnemies(menu);
+    if (g_texts == kViewTexts) AddViewport(menu);
     if (g_texts != kCheatTexts && g_texts != kMoreTexts) return;
     if (g_texts == kCheatTexts) AddMainWindow(menu);
     else AddMoreStats(menu);
@@ -1535,6 +2112,9 @@ static const wchar_t *GetTextHook(GameString *key) {
         { kMoreTexts, "menu_visibility", kMoreGroups[0].heading },
         { kSaveTexts, "menu_visibility", L"Permanent values" },
         { kAugTexts, "menu_visibility", L"Augs" }, // replaced by the name of the section
+        { kObjectTexts, "menu_visibility", L"From the HQ" },
+        { kEnemyTexts, "menu_visibility", L"Enemies" }, // replaced by the name of the level
+        { kViewTexts, "menu_visibility", L"Camera" },
     };
     const wchar_t *replacement = nullptr;
     if (g_texts != kGameTexts) {
@@ -1576,6 +2156,9 @@ static Hook g_hooks[] = { // the moved instructions do not depend on their posit
     { kPlayerUpdate,  7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18 }, (void *)PlayerUpdateHook, (void **)&g_playerUpdate },
     { kTakeDamage,    7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20 }, (void *)TakeDamageHook,   (void **)&g_takeDamage },
     { kUseEnergy,     7, { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18 }, (void *)UseEnergyHook,    (void **)&g_useEnergy },
+    { kKeysToInput,   5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)KeysToInputHook,  (void **)&g_keysToInput },
+    { kPadToInput,    5, { 0x48, 0x89, 0x5C, 0x24, 0x10 }, (void *)PadToInputHook,   (void **)&g_padToInput },
+    { kSetMatrix,     6, { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x70 }, (void *)SetMatrixHook,    (void **)&g_setMatrix },
 };
 
 static uint8_t *AllocateNear(uintptr_t base) { // within reach of a 32-bit relative jump
