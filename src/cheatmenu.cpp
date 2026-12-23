@@ -1,5 +1,5 @@
-// 30XX Cheat Menu - loaded as dinput8.dll from the game folder.
-// Forwards DirectInput to the system DLL and hooks the game's own menu code in memory.
+// 30XX Cheat Menu - "Mod Cheat Menu.dll", loaded by the 30XX mod loader (dinput8.dll).
+// Hooks the game's own menu code in memory through the loader (30xx_mod.h).
 // No game file is changed. All addresses belong to the 30XX.exe build checked in Install().
 #include <windows.h>
 #include <stdint.h>
@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include <intrin.h>
+#include "30xx_mod.h"
 #include "augs.h"
 #include "shadowrealm.h"
 #include "enemies.h"
@@ -19,7 +20,7 @@
 #include "parts/state.h"
 #include "parts/settings_file.h"
 #include "parts/settings_page.h"
-#include "parts/dialog.h"
+#include "parts/enabled.h"
 #include "parts/cheats.h"
 #include "parts/shadow_realm.h"
 #include "parts/freeze.h"
@@ -42,4 +43,4 @@
 #include "parts/controls_page.h"
 #include "parts/clicks_and_texts.h"
 #include "parts/install.h"
-#include "parts/dinput8_forwarding.h"
+#include "parts/mod_entry.h"

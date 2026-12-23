@@ -3,7 +3,9 @@ static const int32_t kDefaultKeys[2] = { 0x2E, 6 }; // C, Select/Back (DirectInp
 
 static uintptr_t g_base;
 static wchar_t g_configPath[MAX_PATH];
-static bool g_enabled;                                // the checkbox
+static const ModHost *g_host;                         // the mod loader
+static Mod *g_mod;                                    // its handle of this mod
+static bool g_enabled;                                // "Enable Cheat Menu" on the "Mods" page
 static int32_t g_keys[2][2] = { { 0x2E, 6 }, { 0x2E, 6 } }; // [player][keyboard, controller]
 // Local co-op with more players. Players 3 and 4 ("extra" players 0 and 1) have their own bindings and devices here,
 // the game's tables have room for two players only.
@@ -20,13 +22,12 @@ static int32_t g_extraDevice[kExtraPlayers] = { 3, 4 }; // 0 keyboard, n = contr
 static const int32_t kDefaultBindings[17][2] = { // the game's defaults (0x1403EBD90), the same for both of its players
     { 0xC8, 0x14 }, { 0xD0, 0x16 }, { 0xCB, 0x15 }, { 0xCD, 0x17 }, { 0x20, 2 }, { 0x39, 0 }, { 0x10, 3 }, { 0x11, 1 },
     { 0x12, 0x12 }, { 0x21, 5 }, { 0x1E, 4 }, { 0x0F, 4 }, { 0x39, 0 }, { 0x2C, 1 }, { 0x01, 7 }, { 0x13, 0x13 }, { 0x14, 9 } };
-static int32_t g_returnScreen;       // settings page to go back to, 0 = our dialog is closed
 static enum { kNoWindow, kMainWindow, kMoreWindow, kAugWindow, kSaveWindow, kObjectWindow, kEnemyWindow, kViewWindow, kTapeWindow, kWarpWindow, kDangerWindow, kTweakWindow, kShadowWindow } g_cheatWindow; // what the Visibility page shows instead of its own rows
 static int32_t g_cheatPlayer;        // ID of the player who opened the cheat window
 static int32_t g_typing = -1;        // number being typed: row of the "Save data" window, -1 = none
 static bool g_saveChanged;           // Memoria or Titan Shards changed, but not yet written to the save file
 static int32_t g_statColumn;         // last used column of the stat buttons: side * 2 + (0 minus, 1 plus)
-static enum { kGameTexts, kDialogTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts, kTapeTexts, kWarpTexts, kDangerTexts, kTweakTexts, kShadowTexts } g_texts; // texts for the screen being built
+static enum { kGameTexts, kCheatTexts, kMoreTexts, kAugTexts, kSaveTexts, kObjectTexts, kEnemyTexts, kViewTexts, kTapeTexts, kWarpTexts, kDangerTexts, kTweakTexts, kShadowTexts } g_texts; // texts for the screen being built
 // "Shadow Realm": augs marked red on its page are never rolled. Meganut is red by default: the game never rolls it.
 enum { kItemSlots = 0x400, kMeganut = 0x1C5 };
 static bool g_shadowRed[kItemSlots]; // [item ID], kept in the ini; only IDs of kShadowPages count
@@ -38,7 +39,6 @@ template <class T> static T At(uintptr_t address) {
 typedef void (*OpenScreenFn)(void *menu, int32_t screen, uint8_t fadeOld, uint8_t force);
 typedef int32_t (*ActivateFn)(void *menu, void *widget, uint8_t alternate);
 typedef void (*MenuFn)(void *menu);
-typedef void (*BuildOptionsFn)(void *options, uint32_t width, uint32_t height);
 typedef const wchar_t *(*GetTextFn)(GameString *key);
 typedef void (*ControlsDoneFn)(uint32_t width, uint32_t height);
 typedef bool (*RebindFn)(void *menu, uint8_t device, int32_t code);
@@ -46,7 +46,9 @@ typedef void (*ResetBindingsFn)(void *bindings, int32_t player);
 typedef void (*PlayerInputFn)();
 typedef void (*DrawKeyFn)(void *widget, double time, uint8_t selected);
 
-typedef Option *(*InsertOptionFn)(OptionList *list, Option *where, const Option *value);
+typedef bool (*IsCheckboxFn)(int32_t option);
+typedef void (*VoidFn)();
+typedef int (*RandFn)();
 typedef void (*PlaySoundFn)(int32_t id);
 typedef void (*PauseSoundsFn)(bool pause);
 typedef void (*SetMenuPlayerFn)(void *menu, int32_t playerId);
@@ -109,7 +111,11 @@ typedef const wchar_t *(*ItemTextFn)(const wchar_t *text, int32_t character, int
 static OpenScreenFn g_openScreen;
 static ActivateFn g_activate;
 static MenuFn g_back, g_refreshValues;
-static BuildOptionsFn g_buildOptions;
+static IsCheckboxFn g_isCheckbox;
+static VoidFn g_drawDistortions, g_postProcess;
+static RandFn g_rand;
+static FindCharsFn g_findChars;
+static FindStringFn g_findString;
 static GetTextFn g_getText;
 static ControlsDoneFn g_controlsDone;
 static RebindFn g_rebind;

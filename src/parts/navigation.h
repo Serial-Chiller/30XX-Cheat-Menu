@@ -138,7 +138,7 @@ static void CloseSubWindow(void *menu) {
 }
 
 static void OpenCheatWindow(void *menu, uint8_t *player) { // the same steps as opening the pause menu
-    if (!FindOption(kIdCheatMenu)) return;
+    if (!FindOption(kIdStuck)) return;
     g_cheatPlayer = Field<int32_t>(player, 0x80);
     g_spawned = g_enemiesSpawned = 0; // also forgets where enemies were put: they may have moved
     At<SetMenuPlayerFn>(kSetMenuPlayer)(menu, g_cheatPlayer);

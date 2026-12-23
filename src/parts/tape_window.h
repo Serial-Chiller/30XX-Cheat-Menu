@@ -164,13 +164,13 @@ static void WatchTapeEnd() { // every frame without a menu
 static const char kLabFile[] = "lab_scene";
 
 static size_t FindInHeaderHook(const char *text, size_t size, size_t from, const char *what, size_t length) {
-    const size_t found = At<FindCharsFn>(kFindChars)(text, size, from, what, length);
-    return found != SIZE_MAX ? found : At<FindCharsFn>(kFindChars)(text, size, 0, kLabFile, sizeof(kLabFile) - 1);
+    const size_t found = g_findChars(text, size, from, what, length);
+    return found != SIZE_MAX ? found : g_findChars(text, size, 0, kLabFile, sizeof(kLabFile) - 1);
 }
 
 static size_t FindInBuilderHook(const GameString *text, const char *what, size_t from) {
-    const size_t found = At<FindStringFn>(kFindString)(text, what, from);
-    return found != SIZE_MAX ? found : At<FindStringFn>(kFindString)(text, kLabFile, 0);
+    const size_t found = g_findString(text, what, from);
+    return found != SIZE_MAX ? found : g_findString(text, kLabFile, 0);
 }
 
 // The room gets the tiles of the current level, but the lab's tiles are part of Highvault's.

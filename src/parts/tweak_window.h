@@ -55,7 +55,6 @@ static void AddTweaks(void *menu) {
 enum { kBossState = 0x9CC, kBossTier1 = 0x985, kStateFlamewheel = 8, kFlamewheelRoll = 1, kFlamewheelGap = 5 };
 enum { kStatePause = 6, kStateUltStart = 0x18, kStateUlt = 0x19 }; // not attacks of their own: not counted
 typedef void (*PickAttackFn)(uint8_t *boss);
-typedef int (*RandFn)();
 static PickAttackFn g_pickAttack;
 static uint8_t *g_pickingBoss; // while the game's picker runs
 static struct { void *boss; int32_t attacks; } g_bossMemory[8]; // attacks since the last Flamewheel, per boss
@@ -73,11 +72,10 @@ static int32_t &AttacksSinceFlamewheel(void *boss) {
 static bool FlamewheelLimited() { return g_enabled && g_tweaks[kTweakFlamewheel] && !CheatsBlocked(); }
 
 static int PickRandHook() { // replaces the picker's call of rand(); the game's own rand, so its sequence stays the game's
-    const RandFn rand = *At<RandFn *>(kRandSlot);
-    int roll = rand();
+    int roll = g_rand();
     if (g_pickingBoss && FlamewheelLimited() && AttacksSinceFlamewheel(g_pickingBoss) < kFlamewheelGap) {
         const int sides = Field<uint8_t>(g_pickingBoss, kBossTier1) ? 6 : 8; // as the picker
-        for (int i = 0; i < 1000 && roll % sides == kFlamewheelRoll; ++i) roll = rand(); // the other attacks keep their odds
+        for (int i = 0; i < 1000 && roll % sides == kFlamewheelRoll; ++i) roll = g_rand(); // the other attacks keep their odds
     }
     return roll;
 }

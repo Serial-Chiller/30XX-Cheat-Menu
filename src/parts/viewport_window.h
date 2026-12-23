@@ -27,7 +27,6 @@ typedef void *(*RenderContextFn)(void *engine);
 typedef void (*ShaderBoolFn)(void *context, GameString *name, uint8_t value);
 typedef void (*ShaderFloatFn)(void *context, GameString *name, float value);
 typedef bool (*ShaderGetIntFn)(void *context, GameString *name, int32_t *out);
-typedef void (*VoidFn)();
 typedef void (*EffectQuadFn)(Vec2 half, Vec2 middle, Vec2 half2, GameString *pass, SharedPtr *texture, const char *textureName);
 typedef SharedPtr *(*LoadTextureFn)(void *manager, SharedPtr *out, GameString *path, int32_t unknown, uint8_t unknown2);
 enum { kHazeReach = 300 };  // half the quad's width in world units: far more than the screen shows, also at 50 % zoom
@@ -81,7 +80,7 @@ static void LoadNoise() {
 }
 
 static void DrawDistortionsHook() { // replaces the render's call
-    At<VoidFn>(kDrawDistortions)();
+    g_drawDistortions();
     if (!HazeOn() || !g_noise.object) return;
     if (g_noise.control) _InterlockedIncrement((volatile long *)(g_noise.control + 8)); // the quad gives one use back
     SharedPtr noise = g_noise;
@@ -94,7 +93,7 @@ static void PostProcessHook() { // replaces the render's call
     uint8_t &distort = *At<uint8_t *>(kDistortOption);
     const uint8_t own = distort;
     if (HazeOn()) distort = 1;
-    At<VoidFn>(kPostProcess)();
+    g_postProcess();
     distort = own;
 }
 
@@ -333,8 +332,9 @@ static void ScytheAerialHook(uint8_t *player) {
 // timer (+0x1938 + +0x1948), not by landing, and its animation outranks the ground ones.
 typedef bool (*PlayerTestFn)(uint8_t *player);
 enum { kOnGround = 0x70 };
+static PlayerTestFn g_onGround; // the call it replaces
 static bool ScytheGroundHook(uint8_t *player) { // called with rcx = r15 by its relay
-    const bool ground = (*(PlayerTestFn **)player)[kOnGround / 8](player);
+    const bool ground = g_onGround(player);
     const bool spin = ground && g_enabled && g_tweaks[kTweakGroundSpin] && !CheatsBlocked();
     return ground && !spin;
 }

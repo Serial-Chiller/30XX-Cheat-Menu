@@ -55,7 +55,6 @@ static void SaveShadowRealm() {
 }
 
 static void LoadConfig() {
-    g_enabled = GetPrivateProfileIntW(L"CheatMenu", L"Enabled", 0, g_configPath) == 1;
     LoadShadowRealm();
     for (int p = 0; p < 2; ++p)
         for (int d = 0; d < 2; ++d) {
@@ -77,7 +76,6 @@ static void SaveValue(const wchar_t *name, int32_t value) {
 }
 
 static void SaveConfig() {
-    SaveValue(L"Enabled", g_enabled);
     for (int p = 0; p < 2; ++p)
         for (int d = 0; d < 2; ++d) SaveValue(kKeyEntries[p][d], g_keys[p][d]);
     SaveValue(L"CoopPlayers", g_coopPlayers);

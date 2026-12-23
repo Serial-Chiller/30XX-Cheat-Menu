@@ -27,21 +27,18 @@ template <class T> static T &Field(void *object, size_t offset) {
 enum Screen {
     kSettingsInRun = 0x15, kSettingsInRunLanguage, // "Language": reopened after a language change
     kSettingsMainMenu, kSettingsMainMenuLanguage,
-    kVisibilityPage = 0x1D, kControlsP1 = 0x24, kControlsP2 = 0x25, kTwoButtonDialog = 0x35,
+    kVisibilityPage = 0x1D, kControlsP1 = 0x24, kControlsP2 = 0x25,
     kDeviceMismatch = 0x3B // opened from a controls page when a key is set with a device the player doesn't use (inferred)
 };
 static int32_t &MenuScreen(void *menu)   { return Field<int32_t>(menu, 0x9C); }
-static bool DeleteSaveShown(void *menu)  { return Field<uint8_t>(menu, 0xB3) != 0; }
 static int32_t MenuPlayer(void *menu)    { return Field<int32_t>(menu, 0xC84) == 1; }
 static bool IsSettings(int32_t screen)   { return screen >= kSettingsInRun && screen <= kSettingsMainMenuLanguage; }
-static bool IsFromMainMenu(int32_t s)    { return s == kSettingsMainMenu || s == kSettingsMainMenuLanguage; }
 static bool IsControls(int32_t screen)   { return screen == kControlsP1 || screen == kControlsP2; }
 
 enum WidgetType { kClickable = 0x0E, kPanel = 0x10, kCheckbox = 0x4A, kKeybind = 0x4C };
 static int32_t &WidgetType(void *w)      { return Field<int32_t>(w, 0x10); }
 static int32_t &WidgetId(void *w)        { return Field<int32_t>(w, 0x50); }
 static Vec2    &WidgetPosition(void *w)  { return Field<Vec2>(w, 0x64); }
-static int32_t &WidgetCode(void *w)      { return Field<int32_t>(w, 0x78); }
 static int32_t &WidgetOption(void *w)    { return Field<int32_t>(w, 0x88); }
 static int32_t &WidgetTarget(void *w)    { return Field<int32_t>(w, 0x1B0); } // screen it leads to
 static bool    &Selectable(void *w)      { return Field<bool>(w, 0x1B4); }
@@ -49,7 +46,7 @@ static bool    &CheckboxState(void *w)   { return Field<bool>(w, 0x1B8); }
 static int32_t &KeybindIndex(void *w)    { return Field<int32_t>(w, 0x1B8); }
 
 enum { kTargetBack = 0x43 }; // not a screen: means "go back"
-enum { kIdStuck = 0x44, kIdCheatMenu = 0xF0, kIdRefillHealth = 0xF1, kIdRefillEnergy = 0xF2,
+enum { kIdStuck = 0x44, kIdRefillHealth = 0xF1, kIdRefillEnergy = 0xF2,
        kIdMoreStats = 0xF3, kIdFreezeHealth = 0xF4, kIdFreezeEnergy = 0xF5, kIdSpawnAugs = 0xF6, kIdSaveData = 0xF7,
        kIdSpawnObjects = 0xF8, kIdSpawnEnemies = 0xF9,
        kIdStatButtons = 0x100 /* + stat * 2 + (0 minus, 1 plus) */, kIdStatValues = 0x180 /* + stat */,
@@ -62,7 +59,6 @@ enum { kIdStuck = 0x44, kIdCheatMenu = 0xF0, kIdRefillHealth = 0xF1, kIdRefillEn
        kIdControlsP1 = 0xC8, kIdControlsP2 = 0xC9, kIdControlsP3 = 0xFD, kIdControlsP4 = 0xFE /* settings rows "Change Controls (P2..4)" */ };
 enum { kLeft, kRight, kUp, kDown };
 enum { kAlignCenter = 0x02, kAlignLeft = 0x08, kAlignRight = 0x20 };
-enum { kCodeFirstButton = 0x69, kCodeSecondButton = 0x6B };
 enum { kActionCheat = 0x7B };
 enum { kSoundDenied = 0x130, kSoundConfirm = 0x138, kSoundBack = 0x13B, kSoundPause = 0x241, kSoundResume = 0x242 };
 enum { kItemScrapbits = 0x2B7 };

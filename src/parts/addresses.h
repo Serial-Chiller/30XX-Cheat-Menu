@@ -5,7 +5,6 @@ static const uintptr_t kPreferredBase = 0x140000000;
 static const uintptr_t kOpenScreen    = 0x1402E6BB0; // builds and shows a menu screen
 static const uintptr_t kActivate      = 0x140390550; // the player confirmed/clicked a widget
 static const uintptr_t kBack          = 0x14038F910; // the player pressed back/cancel
-static const uintptr_t kBuildOptions  = 0x1403E3790; // fills the option lists (start, language change)
 static const uintptr_t kGetText       = 0x1403CFD80; // text ID (std::string) -> localized text
 static const uintptr_t kIsCheckbox    = 0x1402E50A0; // option ID -> is this row a checkbox?
 static const uintptr_t kControlsDone  = 0x140287630; // called once, after the rows of the controls page
@@ -20,7 +19,6 @@ static const uintptr_t kMenuInput     = 0x140540F10; // menu input, runs only wh
 static const uintptr_t kIsTyping      = 0x140506990; // is the player typing into a text field (seed, level code)?
 static const uintptr_t kTypeKey       = 0x140395380; // a key pressed while typing
 
-static const uintptr_t kInsertOption  = 0x1403EC760; // std::vector<Option>: insert into a NEW buffer (frees the old one)
 static const uintptr_t kPlaySound     = 0x14027D680; // plays a menu sound by ID
 static const uintptr_t kPauseSounds   = 0x1400469E0;
 static const uintptr_t kSetMenuPlayer = 0x1403AE540; // who opened the menu

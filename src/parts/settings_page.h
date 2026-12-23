@@ -1,26 +1,7 @@
-// ---------------------------------------------------------------- settings page: the "Enable Cheat Menu" row
-static void AddCheatMenuRow();
-
-static void BuildOptionsHook(void *options, uint32_t width, uint32_t height) {
-    g_buildOptions(options, width, height);
-    AddCheatMenuRow();
-}
-
-static void AddCheatMenuRow() {
-    Option *stuck = FindOption(kIdStuck);
-    if (!stuck || FindOption(kIdCheatMenu)) return;
-    Option entry = *stuck;
-    memset(entry.label, 0, sizeof(entry.label));
-    wcscpy_s(entry.label, L"Enable Cheat Menu");
-    entry.id = kIdCheatMenu;
-    entry.action = 0; // a row with a value: our checkbox
-    entry.row = 1;
-    At<InsertOptionFn>(kInsertOption)(MainOptions(), stuck, &entry);
-}
-
-static bool IsCheckboxHook(int32_t optionId) { // replaces the game's function, which only reads this table
-    return optionId == kIdCheatMenu || optionId == kIdFreezeHealth || optionId == kIdFreezeEnergy ||
-           At<const uint8_t *>(0x14097F490)[optionId] != 0;
+// ---------------------------------------------------------------- settings page
+static bool IsCheckboxHook(int32_t optionId) {
+    if (optionId == kIdFreezeHealth || optionId == kIdFreezeEnergy) return true;
+    return g_isCheckbox ? g_isCheckbox(optionId) : At<const uint8_t *>(0x14097F490)[optionId] != 0; // all the game does
 }
 
 // ---------------------------------------------------------------- settings page: "Change Controls (P3)" and "(P4)"
@@ -33,21 +14,6 @@ static bool IsExtraControls(int32_t id) { return id == kIdControlsP3 || id == kI
 
 static void ReplaceLastTwo(wchar_t *text, wchar_t digit) { // "Change Controls (P2)" in any language -> (P3)
     if (wchar_t *two = text ? wcsrchr(text, L'2') : nullptr) *two = digit;
-}
-
-static void ArrangeSettingsRows(void *menu, int32_t screen) {
-    OptionList *list = MainOptions();
-    for (Option *o = list->begin; o != list->end;) // rows of an older version of this mod
-        if (IsExtraControls(o->id)) {
-            memmove(o, o + 1, (list->end - o - 1) * sizeof(Option));
-            --list->end;
-        } else ++o;
-    // Row 1 belongs to "Delete Save Data", which the game only shows from the main menu.
-    Option *cheat = FindOption(kIdCheatMenu), *stuck = FindOption(kIdStuck);
-    if (cheat && stuck) {
-        cheat->row = (IsFromMainMenu(screen) || DeleteSaveShown(menu)) ? 2 : 1;
-        stuck->row = cheat->row + 1;
-    }
 }
 
 static void *g_controlButtons[4]; // P1, P2, P3, P4 while the settings page shows ours (P3/P4 null when not shown)
@@ -217,26 +183,17 @@ static void OpenScreenHook(void *menu, int32_t screen, uint8_t fadeOld, uint8_t 
     g_typing = -1;
     if (g_saveChanged) At<SetValueFn>(kRequestSave)(0); // whenever the player leaves the "Save data" window
     g_saveChanged = false;
-    if (g_texts == kGameTexts) { // the game opens a screen of its own
-        g_returnScreen = 0;
-        g_cheatWindow = kNoWindow;
-    }
+    if (g_texts == kGameTexts) g_cheatWindow = kNoWindow; // the game opens a screen of its own
     if (g_extraControls >= 0 && screen != kControlsP2 && screen != kDeviceMismatch) {
         GiveP2PageBack();
         SaveConfig();
     }
-    if (IsSettings(screen)) ArrangeSettingsRows(menu, screen);
     const bool same = screen == from && !force; // the game does nothing then
     if (!same) memset(g_controlButtons, 0, sizeof g_controlButtons);
     g_openScreen(menu, screen, fadeOld, force);
     if (!same && IsSettings(MenuScreen(menu))) PlaceControlsButtons(menu);
     if (IsSettings(MenuScreen(menu)) && (IsControls(from) || from == kDeviceMismatch) && ShownExtraControls() > 0)
         SelectControlsRow(menu);
-    if (IsSettings(MenuScreen(menu))) {
-        PointerList &widgets = Field<PointerList>(menu, 0);
-        for (uint8_t **w = widgets.begin; w != widgets.end; ++w)
-            if (*w && WidgetType(*w) == kCheckbox && WidgetOption(*w) == kIdCheatMenu) CheckboxState(*w) = g_enabled;
-    }
 }
 
 static uint8_t *FindClass(void *menu, uintptr_t widgetClass);

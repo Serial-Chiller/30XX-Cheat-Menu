@@ -210,7 +210,7 @@ static void AddAugs(void *menu) {
         for (int32_t i = 0; i < ARRAYSIZE(notes); ++i)
             AddText(menu, { left, info + (i + 3) * line }, { 1340 * u, row }, kPanel, 0, notes[i], kAlignCenter);
         // headline between the title (ends at 154 of 1080) and the section heading (194; user's wish, 2026-12-22)
-        AddText(menu, { left, top - row - 6 * u }, { 1340 * u, row }, kPanel, 0, L"Ban the following augs to the Shadow Realm:", kAlignCenter);
+        AddText(menu, { left, top - row - 6 * u }, { 1340 * u, row }, kPanel, 0, L"Banish the following augs to the Shadow Realm:", kAlignCenter);
     }
     ShowAugPage();
 }
