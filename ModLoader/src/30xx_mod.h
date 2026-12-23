@@ -2,7 +2,7 @@
 // A mod needs only this file: copy it into the mod's source. Version 1 is frozen: never change or reorder what is
 // here. New fields may only be added at the end of ModInfo and ModHost; both carry their size, so old mods keep
 // working with a new loader and new mods can check what an old loader offers.
-#ifndef MOD_30XX_H // each mod has its own copy of this file
+#ifndef MOD_30XX_H // mods may have their own copy of this file
 #define MOD_30XX_H
 #include <stdint.h>
 

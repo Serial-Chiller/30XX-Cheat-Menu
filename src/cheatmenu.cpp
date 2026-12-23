@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 #include <intrin.h>
-#include "30xx_mod.h"
+#include "../ModLoader/src/30xx_mod.h"
 #include "augs.h"
 #include "shadowrealm.h"
 #include "enemies.h"

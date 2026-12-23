@@ -28,7 +28,7 @@ To uninstall, delete `Mod Cheat Menu.dll` and `CheatMenu.ini` from the 30XX fold
 
 ## Building
 
-You need Windows and Visual Studio 2022 with "Desktop development with C++". Run `build.bat`; the result is `build\Mod Cheat Menu.dll`. The mod loader is a separate project. If you don't have the Community edition in its default folder, change the path to `vcvars64.bat` in `build.bat`.
+You need Windows and Visual Studio 2022 with "Desktop development with C++". Run `build.bat`; it creates both files, `build\Mod Cheat Menu.dll` and `build\dinput8.dll`. The source of the mod loader is in the `ModLoader` folder; its [readme](ModLoader/README.md) also explains how to make your own mods for it. If you don't have the Community edition in its default folder, change the path to `vcvars64.bat` in `build.bat`.
 
 ## Disclaimer
 
